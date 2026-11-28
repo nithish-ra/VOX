@@ -15,6 +15,7 @@ from .. import hotkey, pipeline, sounds, stt, winutil
 from .. import assist as assist_mod
 from .. import speech
 from .. import edit as edit_mod
+from .. import ask as ask_mod
 from ..config import DEFAULTS as _CFG_DEFAULTS
 from .. import shortcuts as sc
 from ..config import Config
@@ -59,6 +60,8 @@ class Bridge(QObject):
     assist_failed = Signal(str, int)
     edit_done = Signal(object, int)
     edit_failed = Signal(str, int)
+    ask_done = Signal(object, int)
+    ask_failed = Signal(str, int)
     script_ready = Signal(str, int)
     script_failed = Signal(str, int)
 
@@ -142,6 +145,8 @@ class Controller(QObject):
         self._intent_ctx = None          # "say your idea": the next dictation becomes the reply's intent
         self._edit_ctx = None            # change-by-voice: the next recording is the instruction
         self._edit_last = None
+        self._ask_ctx = None             # ask mode: the next recording is a question
+        self._ask_convo = None           # {"context", "target", "turns"} of the open answer (for follow-ups)
         self._offer_text = ""
         self._reading_sel = False
         self.assist_target = None
@@ -179,6 +184,8 @@ class Controller(QObject):
         b.assist_failed.connect(self._assist_failed)
         b.edit_done.connect(self._edit_done)
         b.edit_failed.connect(self._edit_failed)
+        b.ask_done.connect(self._ask_done)
+        b.ask_failed.connect(self._ask_failed)
         b.script_ready.connect(self._script_ready)
         b.script_failed.connect(self._script_failed)
         bb = self.bubble
@@ -192,6 +199,7 @@ class Controller(QObject):
         bb.closed.connect(self._bubble_closed)
         bb.replaceRequested.connect(self._edit_replace)
         bb.speakRequested.connect(lambda t: self.read_aloud(t))
+        bb.followUpRequested.connect(self._ask_follow_up)
         QGuiApplication.clipboard().dataChanged.connect(self._clip_changed)
 
     def _make_widget(self):
@@ -446,10 +454,13 @@ class Controller(QObject):
             self._assist_seq += 1
             self._assist_pending = False
             self.busy = False
-        if (self._intent_ctx is not None or self._edit_ctx is not None) and self.rec.recording:
+        if (self._intent_ctx is not None or self._edit_ctx is not None or self._ask_ctx is not None) \
+                and self.rec.recording:
             self.cancel()
         self._edit_ctx = None
         self._intent_ctx = None
+        self._ask_ctx = None
+        self._ask_convo = None
         if isinstance(self.pill, Pet):
             self.pill.reading = False
             self.pill.hold = False
@@ -465,7 +476,7 @@ class Controller(QObject):
             winutil.focus(target)
         winutil.paste()
         sounds.play("done", self.cfg["sound_effects"])
-        self._show("done", "Reply pasted", text, 2500)
+        self._show("done", "Answer pasted" if self.bubble.kind == "ask" else "Reply pasted", text, 2500)
 
     def _say_idea(self):
         """Tap the talk key (or click the pet) again to finish: what you said becomes the reply's intent."""
@@ -628,6 +639,119 @@ class Controller(QObject):
         sounds.play("error", self.cfg["sound_effects"])
         self._show("error", "Couldn't change that", friendly(msg), 6000)
         self._arm_cancel(False)
+
+    # ---------- ask a question (Ctrl+Alt+/) ----------
+    def ask_by_voice(self):
+        """Press -> ask anything by voice -> press again: the answer pops up in the bubble.
+        Selected text is used as context. With an answer open, pressing again asks a follow-up."""
+        if self._ask_ctx is not None and self.rec.recording:
+            self.stop()                                    # second press finishes
+            return
+        if self.bubble.isVisible() and self.bubble.kind == "ask" and self._ask_convo and not self.busy:
+            self._ask_follow_up()
+            return
+        if self.busy or self.rec.recording or self._assist_pending or self.snip is not None:
+            return
+        fg = winutil.foreground()
+        if fg and _is_own(fg) and self._last_fg:
+            winutil.focus(self._last_fg)
+            fg = winutil.foreground()
+        sel = None
+        if fg and not _is_own(fg):
+            self._reading_sel = True
+            try:
+                sel = capture.read_selection()
+            finally:
+                QTimer.singleShot(600, lambda: setattr(self, "_reading_sel", False))
+            self.assist_target = fg
+        self._ask_convo = None
+        self._ask_ctx = {"context": sel or None, "target": fg if fg and not _is_own(fg) else None, "turns": []}
+        self.start()
+        if not self.rec.recording:
+            self._ask_ctx = None
+            return
+        self.bubble.show_note(
+            "Ask me anything",
+            "e.g. “what does this error mean?”, “is this email polite?”, “oru nalla birthday wish sollu”"
+            if sel else "e.g. “how do I take a screenshot in Windows?”, “what's 18% of 2450?”",
+            self._bubble_anchor(),
+            extra=(f"About your selection ({len(sel):,} characters) · " if sel else "")
+            + f"press {self.sc_text('ask')} again when done · Esc cancels")
+        self._arm_cancel(True)
+
+    def _ask_follow_up(self):
+        if not self._ask_convo or self.rec.recording or self.busy or self._assist_pending:
+            return
+        self._ask_ctx = dict(self._ask_convo)
+        self.start()
+        if not self.rec.recording:
+            self._ask_ctx = None
+            return
+        self.bubble.show_listening(f"ask your follow-up (or press {self.sc_text('ask')} when done)")
+
+    def _ask_from_voice(self, audio):
+        ctx, self._ask_ctx = self._ask_ctx, None
+        sounds.play("stop", self.cfg["sound_effects"])
+        self.busy = True
+        self._assist_seq += 1
+        seq = self._assist_seq
+        self._assist_pending = True
+        if isinstance(self.pill, Pet):
+            self.pill.hold = True
+        self.pill.set_state("busy", "" if isinstance(self.pill, Pet) else "Thinking", "")
+        if self.bubble.isVisible() and self.bubble.kind == "ask":
+            self.bubble.show_busy("Thinking…")              # follow-up: keep the last answer on screen meanwhile
+        else:
+            self.bubble.show_note("Thinking…", "One moment — Esc to cancel.", self._bubble_anchor())
+        cfg = dict(self.cfg)
+
+        def work():
+            try:
+                c = dict(cfg, stt_engine=stt.pick(cfg))
+                said, _ = pipeline._with_fallback(lambda cc: stt.transcribe(audio, cc, self.vocab), c, "stt_engine")
+                said = (said or "").strip()
+                if not said:
+                    raise RuntimeError("Didn't catch the question — try again a little closer to the mic")
+                answer, secs = ask_mod.run(said, cfg, context=ctx["context"], turns=ctx["turns"])
+                self.b.ask_done.emit(dict(ctx, question=said, answer=answer, secs=secs), seq)
+            except Exception as e:
+                log.exception("ask failed")
+                self.b.ask_failed.emit(str(e), seq)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ask_done(self, res, seq):
+        if seq != self._assist_seq:
+            return                                         # cancelled
+        self._assist_pending = False
+        self.busy = False
+        self._ask_convo = {"context": res["context"], "target": res["target"],
+                           "turns": res["turns"] + [(res["question"], res["answer"])]}
+        if res["target"]:
+            self.assist_target = res["target"]
+        if isinstance(self.pill, Pet):
+            self.pill.set_state("hi")                      # silent cheer next to the comic bubble
+            self.revert.start(1800)
+            self.bubble.accent = QColor(self.pill.pal["body"]) if not self.pill.skin else QColor(theme.ACCENT)
+        else:
+            self._show("done", "Answered", "", 1500)
+        sounds.play("done", self.cfg["sound_effects"])
+        self.bubble.show_answer(res["question"], res["answer"], res["secs"], self._bubble_anchor(),
+                                context_chars=len(res["context"] or ""))
+        self._arm_cancel(True)
+        if (self.cfg.get("assist") or {}).get("save_history", True):
+            ask_mod.save_history(res["question"], res["answer"], res["context"])
+
+    def _ask_failed(self, msg, seq):
+        if seq != self._assist_seq:
+            return
+        self._assist_pending = False
+        self.busy = False
+        self._ask_convo = None
+        if isinstance(self.pill, Pet):
+            self.pill.hold = True
+        sounds.play("error", self.cfg["sound_effects"])
+        self.bubble.show_error(friendly(msg), self._bubble_anchor())
+        self._arm_cancel(True)
 
     # ---------- read aloud (Ctrl+Alt+T) ----------
     def read_aloud(self, text=None):
@@ -794,6 +918,8 @@ class Controller(QObject):
                 self._show("warn", "Cancelled", "", 1500)
         elif action == "edit":
             self.edit_by_voice()
+        elif action == "ask":
+            self.ask_by_voice()
         elif action == "speak":
             self.read_aloud()
         elif action in ("summarize", "reply"):
@@ -1025,6 +1151,8 @@ class Controller(QObject):
                     lambda: QTimer.singleShot(120, self.read_aloud)).setEnabled(idle)
         m.addAction("Change selection by voice" + hint("edit"),
                     lambda: QTimer.singleShot(120, self.edit_by_voice)).setEnabled(idle)
+        m.addAction("Ask a question" + hint("ask"),
+                    lambda: QTimer.singleShot(120, self.ask_by_voice)).setEnabled(idle)
         m.addAction("Snip && read" + hint("snip"),            # && = a real "&" in menus
                     lambda: QTimer.singleShot(120, lambda: self.start_snip(None))).setEnabled(idle)
         m.addMenu(self._click_menu(m))
@@ -1173,12 +1301,21 @@ class Controller(QObject):
             if self._intent_ctx is not None:
                 self._intent_ctx = None
                 self.bubble.show_busy("")
+            if self._ask_ctx is not None:
+                self._ask_ctx = None
+                if self._ask_convo and self.bubble.kind == "ask":
+                    self.bubble.show_busy("")         # follow-up: keep the last answer
+                else:
+                    self.bubble.dismiss()
             self._arm_cancel(False)
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("warn", "Too short", "Tap to start, tap again to finish — or hold while speaking", 2500)
             return
         if self._edit_ctx is not None:            # change-by-voice instruction — not a normal dictation
             self._edit_from_voice(audio)
+            return
+        if self._ask_ctx is not None:             # ask mode question — not a normal dictation
+            self._ask_from_voice(audio)
             return
         if self._intent_ctx is not None:          # "say your idea" for a reply — not a normal dictation
             self._reply_from_voice(audio)
@@ -1200,6 +1337,12 @@ class Controller(QObject):
             if self._intent_ctx is not None:
                 self._intent_ctx = None
                 self.bubble.show_busy("")
+            if self._ask_ctx is not None:
+                self._ask_ctx = None
+                if self._ask_convo and self.bubble.kind == "ask":
+                    self.bubble.show_busy("")         # follow-up cancelled: keep the last answer
+                else:
+                    self.bubble.dismiss()
             self._arm_cancel(False)
             self.tray.setIcon(icons.app_icon())
             sounds.play("cancel", self.cfg["sound_effects"])

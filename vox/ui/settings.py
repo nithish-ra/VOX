@@ -511,7 +511,9 @@ class SettingsDialog(QDialog):
         v.addWidget(label(
             f"<b>{k('summarize')}</b> summarize · <b>{k('reply')}</b> reply ideas · <b>{k('snip')}</b> snip any area. "
             "Select text first, or VOX reads the window you're in. Click a reply to paste it; "
-            "“Say your idea” lets you speak what you want to answer.", "hint", wrap=True))
+            "“Say your idea” lets you speak what you want to answer. "
+            f"<b>{k('ask')}</b> asks VOX a question by voice (selected text is used as context).",
+            "hint", wrap=True))
         self.a_rlang = Segmented(assist.REPLY_LANGS, a["reply_language"])
         self.a_tone = Segmented(assist.TONES, a["reply_tone"])
         self.a_rlen = Segmented(assist.REPLY_LENGTHS, a["reply_length"])

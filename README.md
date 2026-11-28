@@ -34,6 +34,7 @@ If one provider fails or hits its free limit, VOX retries with the other.
   | A | Snip an area, then Summarize or Reply ideas | **A**rea |
   | T | Read aloud — the selected text (copied WhatsApp chats are read as a conversation, without dates/times), or VOX's open bubble; with nothing selected it reads the main content of the window you're in. Windows' built-in voices; press again or Esc to stop. 🔊 in bubbles does the same | **T**ell me |
   | C | Change the selected text by voice — press, say *"make it shorter"* / *"translate to English"* / *"Tanglish la maathu"*, press again; Ctrl+Z undoes | **C**hange |
+  | / | Ask a question — press, ask anything by voice, press again: the answer pops up in the bubble (in the language you asked in). Selected text is used as context (*"what does this error mean?"*). **🎤 Ask follow-up** (or press again while the answer is open) keeps the conversation going; Paste / Copy / 🔊. No web search — for live facts it tells you it can't check | **?** key |
   | H | Hide / show VOX | **H**ide |
   | Q | Quit VOX | **Q**uit |
   | O | Open last result | **O**pen |
@@ -56,7 +57,7 @@ If one provider fails or hits its free limit, VOX retries with the other.
 - On the classic bar: **mic** = start/stop · **Message ▾ / Tanglish ▾** = quick switch · **⋯** or right-click = menu · drag to move.
 - **Writing styles:** Raw · Message · Email · Notes · Professional · **Prompt** (turns what you say into a clean prompt for ChatGPT / Claude / Gemini — it writes the prompt, it doesn't do the task).
 - **Assist — no voice needed** (Settings → *Assist*):
-  - **Summarize** (Ctrl+Alt+S): select text in any app (or select nothing to read the whole window) → the pet pops a comic speech bubble with the key points and to-dos.
+  - **Summarize** (Ctrl+Alt+E): select text in any app (or select nothing to read the whole window) → the pet pops a comic speech bubble with the key points and to-dos.
   - **Reply ideas** (Ctrl+Alt+R): select a message or chat → 3 suggestions in the *same language as the message* (Tanglish → Tanglish). **Click one to paste it** into your app. Switch tone (casual / friendly / formal), get *More*, or **Say your idea** and VOX writes the reply around what you said.
   - **Snip & read** (Ctrl+Alt+A): drag a box around anything on screen (chats, images, error messages) — read by Gemini.
   - **Smart copy** (off by default): after you copy a long text, the pet offers to summarize it or suggest replies.

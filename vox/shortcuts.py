@@ -21,6 +21,8 @@ ACTIONS = [
      "Press again or Esc to stop.", "<ctrl>+<alt>+t"),
     ("edit", "Change selection by voice", "C for Change — select text, press, say what to change "
      "(\"make it shorter\", \"translate to English\"…), press again. Ctrl+Z undoes it.", "<ctrl>+<alt>+c"),
+    ("ask", "Ask a question", "/ like the ? key — press, ask anything by voice, press again. Selected text is "
+     "used as context (\"what does this error mean?\").", "<ctrl>+<alt>+/"),
     ("toggle_widget", "Hide / show VOX", "H for Hide — VOX keeps working (sounds + tray icon).", "<ctrl>+<alt>+h"),
     ("quit", "Quit VOX", "Q for Quit.", "<ctrl>+<alt>+q"),
     ("last_result", "Open last result", "O for Open — edit, rewrite or re-insert your last dictation.",

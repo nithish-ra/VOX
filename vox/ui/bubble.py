@@ -61,6 +61,7 @@ class AssistBubble(QWidget):
     offerChosen = Signal(str)            # smart-copy offer: "summary" | "reply"
     replaceRequested = Signal(str)       # change-by-voice preview: put this text in place of the selection
     speakRequested = Signal(str)         # 🔊 read this bubble aloud
+    followUpRequested = Signal()         # ask mode: ask another question about the same thing
     closed = Signal()
 
     def __init__(self):
@@ -224,9 +225,30 @@ class AssistBubble(QWidget):
                    button("Cancel", "ghost", self.dismiss), self._speak_btn())
         self._present(anchor)
 
-    def show_listening(self):
-        """While you dictate your reply idea."""
-        self.status.setText(f"<span style='color:{theme.REC}'>● Listening — say what you want to reply, "
+    def show_answer(self, question, answer, seconds, anchor, context_chars=0):
+        """Ask mode: the answer, with Paste / Copy / Ask follow-up / 🔊."""
+        self._clear()
+        self.kind = "ask"
+        self.auto_close.stop()
+        self.title.setText(f"“{question}”" if len(question) <= 90 else f"“{question[:87]}…”")
+        self.meta.setText((f"about your selection ({context_chars:,} characters) · " if context_chars else "")
+                          + f"{seconds:.1f}s")
+        txt = QLabel(_html(answer))
+        txt.setWordWrap(True)
+        txt.setTextFormat(Qt.RichText)
+        txt.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        txt.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt;")
+        self.body.addWidget(txt)
+        self.read_text = answer
+        paste = button("Paste", None, lambda: self.pasteRequested.emit(answer))
+        paste.setToolTip("Paste the answer into your app")
+        self._foot(button("🎤 Ask follow-up", "primary", self.followUpRequested.emit), paste,
+                   button("Copy", "ghost", lambda: self.copyRequested.emit(answer)), self._speak_btn())
+        self._present(anchor)
+
+    def show_listening(self, msg="say what you want to reply"):
+        """While you dictate your reply idea (or a follow-up question)."""
+        self.status.setText(f"<span style='color:{theme.REC}'>● Listening — {msg}, "
                             f"then press the talk key again</span>")
 
     def show_busy(self, msg):
