@@ -12,6 +12,7 @@ from PySide6.QtGui import QAction, QActionGroup, QGuiApplication
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .. import hotkey, pipeline, sounds, stt, winutil
+from .. import shortcuts as sc
 from ..config import Config
 from ..llm import MODES
 from ..recorder import Recorder
@@ -102,10 +103,17 @@ class Controller(QObject):
         self.look_timer = QTimer(self, interval=30_000, timeout=self._check_look)
         self.look_timer.start()
 
+        self.user_hidden = False      # hidden with the hide/show shortcut (until shown again)
+        self._discard = False         # cancel pressed while processing: drop the result
+        self._keys_paused = False     # while Settings is open (so you can record new combos)
+        self.shortcuts = hotkey.GlobalShortcuts()
+        self.shortcuts.triggered.connect(self._shortcut)
+
         self._wire()
         self._tray()
         self._make_widget()
         self._start_hotkey()
+        self._register_shortcuts(announce=True)
         if isinstance(self.pill, Pet) and self.pill.isVisible():
             QTimer.singleShot(600, lambda: self.pill.state == "idle" and self._show(
                 "hi", f"Hi, I'm {self.pill.name}!", f"Click me or press {hotkey.display(self.cfg['hotkey'])}", 3500))
@@ -186,6 +194,7 @@ class Controller(QObject):
             if self.cfg["widget_visibility"] == "recording" and self.pill.state == "idle":
                 self.toggle()
             else:
+                self.user_hidden = False
                 self.pill.show()
                 self.pill.raise_()
         elif reason == QSystemTrayIcon.DoubleClick:
@@ -200,6 +209,92 @@ class Controller(QObject):
         except Exception as e:
             log.exception("hotkey")
             self._show("error", "Hotkey problem", f"{e} — change it in Settings", 8000)
+
+    # ---------- keyboard shortcuts ----------
+    def sc_text(self, action):
+        return hotkey.display(sc.get(self.cfg, action))
+
+    def _register_shortcuts(self, announce=False):
+        """(Re)register every shortcut except dictate (own listener) and cancel (only while recording)."""
+        self.shortcuts.clear_all()
+        self.shortcuts.failed.clear()
+        for action in sc.DEFAULTS:
+            if action != "cancel":
+                self.shortcuts.set(action, sc.get(self.cfg, action))
+        bad = [f"{hotkey.display(c)} ({sc.LABEL[a]})" for a, c in self.shortcuts.failed.items()]
+        if bad and announce:
+            log.warning("shortcuts in use by other apps: %s", bad)
+            QTimer.singleShot(4500, lambda: self._show(
+                "warn", "Shortcut taken by another app", ", ".join(bad) + " — change it in Settings", 7000))
+        return bad
+
+    def _arm_cancel(self, on):
+        if on and not self._keys_paused:
+            self.shortcuts.set("cancel", sc.get(self.cfg, "cancel"))
+        else:
+            self.shortcuts.clear("cancel")
+
+    def _shortcut(self, action):
+        if self._keys_paused:
+            return
+        if action == "cancel":
+            if self.rec.recording:
+                self.cancel()
+            elif self.busy:
+                self._discard = True
+                self._arm_cancel(False)
+                self._show("warn", "Cancelled", "", 1500)
+        elif action == "toggle_widget":
+            self.toggle_hidden()
+        elif action == "quit":
+            self.quit()
+        elif action == "last_result":
+            if self.last or self.last_error:
+                self._unhide()
+                self.show_card()
+        elif action == "paste_last":
+            if self.last:
+                QGuiApplication.clipboard().setText(self.last.text)
+                winutil.paste()
+        elif action in ("next_style", "next_language"):
+            key, opts = ("mode", list(MODES)) if action == "next_style" else \
+                ("output_language", [k for k, _ in LANGS])
+            cur = self.cfg.get(key)
+            nxt = opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else opts[0]
+            self._chose(key, nxt)
+            name = nxt.title() if key == "mode" else SHORT_LANG.get(nxt, nxt)
+            if not self.busy and not self.rec.recording:
+                self._show("done", f"{'Writing style' if key == 'mode' else 'Output language'}: {name}", "", 1600)
+        elif action == "settings":
+            self.open_settings()
+        elif action == "history":
+            self.open_history()
+        elif action == "hyper":
+            self.set_hyper(not self.cfg.get("pet_hyper"))
+            if isinstance(self.pill, Pet) and not self.busy and not self.rec.recording:
+                self._show("hi", "Hyper mode on!" if self.cfg.get("pet_hyper") else "Hyper mode off", "", 1600)
+        elif action == "trick":
+            self.trick()
+
+    def toggle_hidden(self):
+        if self.user_hidden:
+            self._unhide()
+            if not self.busy and not self.rec.recording and isinstance(self.pill, Pet):
+                self._show("hi", "I'm back!", f"{self.sc_text('toggle_widget')} hides me again", 2000)
+        else:
+            self.user_hidden = True
+            self.pill.hide()
+            self.card.hide()
+
+    def _unhide(self):
+        if self.user_hidden:
+            self.user_hidden = False
+            self._apply_visibility()
+
+    def _reveal(self):
+        """Show the widget for something happening — unless you hid it with the shortcut."""
+        if not self.user_hidden:
+            self.pill.show()
 
     def _place_pill(self):
         kx, ky = self._pos_keys()
@@ -349,7 +444,9 @@ class Controller(QObject):
             self._chose("pet_color", c.name())
 
     def _apply_visibility(self):
-        if self.cfg["widget_visibility"] == "always" or self.pill.state != "idle":
+        if self.user_hidden:
+            self.pill.hide()
+        elif self.cfg["widget_visibility"] == "always" or self.pill.state != "idle":
             self.pill.show()
         else:
             self.pill.hide()
@@ -368,18 +465,21 @@ class Controller(QObject):
                                  ("input_language", "I speak", INPUTS)):
             m.addMenu(self._choice_menu(key, opts, m, title))
         m.addSeparator()
-        m.addAction("Last result", self.show_card).setEnabled(bool(self.last or self.last_error))
-        m.addAction("History…", self.open_history)
+        hint = lambda a: f"	{self.sc_text(a)}" if self.sc_text(a) else ""  # noqa: E731
+        m.addAction("Last result" + hint("last_result"), self.show_card).setEnabled(bool(self.last or self.last_error))
+        m.addAction("History…" + hint("history"), self.open_history)
         m.addAction("Vocabulary…", lambda: self.open_settings("Vocabulary"))
-        m.addAction("Settings…", self.open_settings)
+        m.addAction("Settings…" + hint("settings"), self.open_settings)
+        m.addAction("Keyboard shortcuts…", lambda: self.open_settings("General"))
         m.addSeparator()
+        m.addAction(("Show VOX" if self.user_hidden else "Hide VOX") + hint("toggle_widget"), self.toggle_hidden)
         only = m.addAction("Show widget only while dictating")
         only.setCheckable(True)
         only.setChecked(self.cfg["widget_visibility"] == "recording")
         only.toggled.connect(lambda on: (self.cfg.set("widget_visibility", "recording" if on else "always"),
                                          self._apply_visibility()))
         m.addMenu(self._pet_menu(m))
-        m.addAction("Quit VOX", self.quit)
+        m.addAction("Quit VOX" + hint("quit"), self.quit)
         return m
 
     def _pet_menu(self, parent):
@@ -444,7 +544,7 @@ class Controller(QObject):
 
     # ---------- hotkey: tap = toggle, hold = push-to-talk ----------
     def _hk_down(self):
-        if self.busy:
+        if self.busy or self._keys_paused:
             return
         if self.rec.recording:
             self._ignore_up = True
@@ -455,7 +555,7 @@ class Controller(QObject):
             self.start()
 
     def _hk_up(self):
-        if self._ignore_up:
+        if self._ignore_up or self._keys_paused:
             return
         if self.rec.recording and time.time() - self._press_t >= HOLD_SECONDS:
             self.stop()
@@ -483,9 +583,11 @@ class Controller(QObject):
         self.revert.stop()
         sounds.play("start", self.cfg["sound_effects"])
         self.pill.set_state("rec")
-        self.pill.show()
+        self._reveal()
         self.tray.setIcon(icons.app_icon(theme.REC, "stop"))
         self.max_timer.start(MAX_SECONDS * 1000)
+        self._discard = False
+        self._arm_cancel(True)
 
     def stop(self):
         if not self.rec.recording:
@@ -494,6 +596,7 @@ class Controller(QObject):
         audio = self.rec.stop()
         self.tray.setIcon(icons.app_icon())
         if stt.duration(audio) < 0.4:
+            self._arm_cancel(False)
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("warn", "Too short", "Tap to start, tap again to finish — or hold while speaking", 2500)
             return
@@ -508,6 +611,7 @@ class Controller(QObject):
         if self.rec.recording:
             self.max_timer.stop()
             self.rec.stop()
+            self._arm_cancel(False)
             self.tray.setIcon(icons.app_icon())
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("idle")
@@ -521,6 +625,11 @@ class Controller(QObject):
 
     def _done(self, res):
         self.busy = False
+        self._arm_cancel(False)
+        if self._discard:                 # cancelled while it was processing
+            self._discard = False
+            self._show("idle")
+            return
         if not res.text:
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("warn", "Didn't catch that", "Try again a little closer to the mic", 3500)
@@ -545,6 +654,11 @@ class Controller(QObject):
 
     def _failed(self, msg):
         self.busy = False
+        self._arm_cancel(False)
+        if self._discard:
+            self._discard = False
+            self._show("idle")
+            return
         self.last_error = msg
         self.tray.setIcon(icons.app_icon())
         sounds.play("error", self.cfg["sound_effects"])
@@ -552,7 +666,7 @@ class Controller(QObject):
 
     def _show(self, state, title="", sub="", revert_ms=None):
         self.pill.set_state(state, title, sub)
-        self.pill.show()
+        self._reveal()
         if revert_ms:
             self.revert.start(revert_ms)
         else:
@@ -611,8 +725,11 @@ class Controller(QObject):
             self.settings_dlg.activateWindow()
         else:
             self.vocab.load()
-            self.settings_dlg = SettingsDialog(self.cfg, self.vocab)
+            self.settings_dlg = SettingsDialog(self.cfg, self.vocab, dict(self.shortcuts.failed))
             self.settings_dlg.saved.connect(self._settings_saved)
+            self.settings_dlg.finished.connect(self._resume_keys)
+            self._keys_paused = True              # so new combos can be recorded in Settings
+            self.shortcuts.clear_all()
             self.settings_dlg.show()
             self._keep_clear(self.settings_dlg)
             self.settings_dlg.activateWindow()
@@ -646,6 +763,12 @@ class Controller(QObject):
                 out.append(w.frameGeometry())
         return out
 
+    def _resume_keys(self, *_):
+        self._keys_paused = False
+        bad = self._register_shortcuts()
+        if bad:
+            self._show("warn", "Shortcut taken by another app", ", ".join(bad) + " — change it in Settings", 7000)
+
     def _settings_saved(self):
         self._start_hotkey()
         if isinstance(self.pill, Pet) != (self.cfg.get("widget_style") == "pet"):
@@ -666,6 +789,7 @@ class Controller(QObject):
         self.history_dlg.activateWindow()
 
     def quit(self):
+        self.shortcuts.clear_all()
         if self.rec.recording:
             self.rec.stop()
         if self.listener:

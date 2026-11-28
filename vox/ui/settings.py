@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFrame, QHBoxLa
                                QVBoxLayout, QWidget)
 
 from .. import hotkey, llm, pipeline, winutil
+from .. import shortcuts as sc
 from ..config import ROOT
 from . import icons, theme
 from . import skins
@@ -125,12 +126,42 @@ def _page(title, subtitle):
     return scroll, v
 
 
+class ShortcutEdit(QWidget):
+    """Key-combination box with a clear (✕) button."""
+
+    def __init__(self, combo, clearable=True, parent=None):
+        super().__init__(parent)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(4)
+        self.edit = QKeySequenceEdit()
+        self.edit.setMaximumSequenceLength(1)
+        self.edit.setFixedWidth(180)
+        h.addWidget(self.edit)
+        self.clear = button("✕", "ghost", lambda: self.edit.clear())
+        self.clear.setFixedWidth(30)
+        self.clear.setToolTip("Remove this shortcut")
+        keep = self.clear.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)        # rows line up even where there's no ✕
+        self.clear.setSizePolicy(keep)
+        self.clear.setVisible(clearable)
+        h.addWidget(self.clear)
+        self.set_combo(combo)
+
+    def set_combo(self, combo):
+        self.edit.setKeySequence(QKeySequence(hotkey.to_qt(combo)) if combo else QKeySequence())
+
+    def sequence(self):
+        return self.edit.keySequence().toString(QKeySequence.PortableText)
+
+
 class SettingsDialog(QDialog):
     saved = Signal()
 
-    def __init__(self, cfg, vocab, parent=None):
+    def __init__(self, cfg, vocab, shortcut_issues=None, parent=None):
         super().__init__(parent)
         self.cfg, self.vocab = cfg, vocab
+        self.shortcut_issues = shortcut_issues or {}
         self.setWindowTitle("VOX Settings")
         self.setWindowIcon(icons.app_icon())
         self.resize(860, 620)
@@ -185,6 +216,31 @@ class SettingsDialog(QDialog):
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
 
+    def _shortcut_values(self):
+        """Validate every shortcut box. Returns ({action: combo}, error message or None)."""
+        out, seen = {}, {}
+        for key, title, _d, _def in sc.ACTIONS:
+            seq = self.sc_edits[key].sequence()
+            if not seq:
+                if key == "dictate":
+                    return out, "The Talk / finish shortcut can't be empty."
+                out[key] = ""
+                continue
+            try:
+                combo = hotkey.from_qt(seq, allow_plain=key in sc.ALLOW_PLAIN)
+            except ValueError as e:
+                return out, f"{title}: {e}"
+            if combo in seen:
+                return out, f"{hotkey.display(combo)} is used for both “{seen[combo]}” and “{title}”."
+            seen[combo] = title
+            out[key] = combo
+        return out, None
+
+    def _reset_shortcuts(self):
+        for key, _t, _d, default in sc.ACTIONS:
+            self.sc_edits[key].set_combo(default)
+        self.foot_msg.setText("Shortcuts reset — press Save changes to keep them.")
+
     def open_page(self, name):
         if name in PAGES:
             self.nav.setCurrentRow(PAGES.index(name))
@@ -192,9 +248,6 @@ class SettingsDialog(QDialog):
     # ---------- pages ----------
     def _general(self):
         page, v = _page("General", "How you start dictating and what happens with the text.")
-        self.key_edit = QKeySequenceEdit(QKeySequence(hotkey.display(self.cfg["hotkey"])))
-        self.key_edit.setMaximumSequenceLength(1)
-        self.key_edit.setFixedWidth(200)
         self.t_paste = Toggle(self.cfg["auto_paste"])
         self.t_sound = Toggle(self.cfg["sound_effects"])
         self.t_preview = Toggle(self.cfg["show_preview"])
@@ -202,11 +255,23 @@ class SettingsDialog(QDialog):
         self.vis = Segmented([("always", "Always"), ("recording", "Only while dictating")],
                              self.cfg["widget_visibility"])
         self.s_look = Segmented([("pet", "Pixel pet"), ("pill", "Classic bar")], self.cfg.get("widget_style", "pet"))
-        v.addWidget(label("SHORTCUT", "section"))
-        v.addWidget(group(setting_row(
-            "Dictation hotkey",
-            "Tap to start, tap again to finish — or hold it down while you speak and let go to finish. "
-            "Click the box and press a new combination.", self.key_edit)))
+        v.addWidget(label("KEYBOARD SHORTCUTS", "section"))
+        v.addWidget(label("Click a box and press a new combination (e.g. Ctrl+Shift+H). Use the ✕ to remove one. "
+                          "Shortcuts work everywhere in Windows; they're paused while this window is open.",
+                          "hint", wrap=True))
+        self.sc_edits = {}
+        rows = []
+        for key, title, desc, _default in sc.ACTIONS:
+            w = ShortcutEdit(sc.get(self.cfg, key), clearable=key != "dictate")
+            issue = self.shortcut_issues.get(key)
+            if issue:
+                desc = (desc + " " if desc else "") + (f"<span style='color:{theme.WARN}'>⚠ "
+                                                       f"{hotkey.display(issue)} is used by another app — "
+                                                       f"pick another.</span>")
+            self.sc_edits[key] = w
+            rows.append(setting_row(title, desc, w))
+        v.addWidget(group(*rows))
+        v.addWidget(button("Reset shortcuts to defaults", "ghost", self._reset_shortcuts), 0, Qt.AlignLeft)
         v.addSpacing(8)
         v.addWidget(label("BEHAVIOUR", "section"))
         v.addWidget(group(
@@ -618,14 +683,14 @@ class SettingsDialog(QDialog):
         return out
 
     def _save(self):
-        seq = self.key_edit.keySequence().toString(QKeySequence.PortableText)
-        try:
-            combo = hotkey.from_qt(seq) if seq else self.cfg["hotkey"]
-        except ValueError as e:
+        combos, err = self._shortcut_values()
+        if err:
             self.open_page("General")
-            self.foot_msg.setText(f"<span style='color:{theme.ERR}'>Hotkey: {e}</span>")
+            self.foot_msg.setText(f"<span style='color:{theme.ERR}'>{err}</span>")
             return
+        combo = combos.pop("dictate")
         c = self.cfg
+        c["shortcuts"] = combos
         c.update(hotkey=combo, auto_paste=self.t_paste.isChecked(), sound_effects=self.t_sound.isChecked(),
                  show_preview=self.t_preview.isChecked(), widget_visibility=self.vis.value(), widget_style=self.s_look.value(),
                  mode=self.s_mode.value(), output_language=self.s_out.value(), input_language=self.s_in.value(),

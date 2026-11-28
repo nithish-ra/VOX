@@ -1,8 +1,16 @@
-"""Global hotkey with press/release events (enables tap-to-toggle AND hold-to-talk)."""
+"""Global hotkeys.
+
+- HotkeyListener: the dictation key, with press/release events (tap-to-toggle AND hold-to-talk).
+- GlobalShortcuts: every other VOX shortcut, registered with Windows (RegisterHotKey) so the combo is
+  reserved for VOX — other apps don't also react to it — and conflicts with other programs are detected.
+"""
 import ctypes
 import re
+from ctypes import wintypes
 
 from pynput import keyboard
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QWidget
 
 _QT2PYN = {
     "ctrl": "<ctrl>", "shift": "<shift>", "alt": "<alt>", "meta": "<cmd>", "win": "<cmd>",
@@ -14,8 +22,9 @@ _QT2PYN = {
 _MODS = {"<ctrl>", "<shift>", "<alt>", "<cmd>"}
 
 
-def from_qt(seq: str) -> str:
-    """'Ctrl+Shift+Space' -> '<ctrl>+<shift>+<space>'. Raises ValueError if unusable."""
+def from_qt(seq: str, allow_plain=False) -> str:
+    """'Ctrl+Shift+Space' -> '<ctrl>+<shift>+<space>'. Raises ValueError if unusable.
+    allow_plain: accept a single key without modifiers (used for Esc = cancel, only active while recording)."""
     out = []
     for part in seq.split("+"):
         p = part.strip().lower()
@@ -30,20 +39,120 @@ def from_qt(seq: str) -> str:
         else:
             raise ValueError(f"unsupported key: {part}")
     keys = set(out)
-    if not (keys & _MODS) and not any(re.fullmatch(r"<f\d+>", k) for k in keys):
+    if not (keys & _MODS) and not any(re.fullmatch(r"<f\d+>", k) for k in keys) and not allow_plain:
         raise ValueError("Use at least one modifier (Ctrl / Alt / Shift / Win) or an F-key")
+    if keys <= _MODS:
+        raise ValueError("Add a normal key after the modifiers (e.g. Ctrl+Shift+H)")
     keyboard.HotKey.parse("+".join(out))  # validates
     return "+".join(out)
 
 
 def display(combo: str) -> str:
     """'<ctrl>+<shift>+<space>' -> 'Ctrl+Shift+Space'."""
-    names = {"cmd": "Win", "page_up": "PgUp", "page_down": "PgDown", "caps_lock": "CapsLock"}
+    if not combo:
+        return ""
+    names = {"cmd": "Win", "page_up": "PgUp", "page_down": "PgDown", "caps_lock": "CapsLock", "esc": "Esc"}
     out = []
     for part in combo.split("+"):
         p = part.strip("<>")
         out.append(names.get(p, p.upper() if len(p) == 1 else p.title()))
     return "+".join(out)
+
+
+def to_qt(combo: str) -> str:
+    """'<ctrl>+<shift>+h' -> 'Ctrl+Shift+H' (for QKeySequence)."""
+    return display(combo).replace("Win+", "Meta+")
+
+
+# ---------- Windows-registered shortcuts ----------
+_WIN_MOD = {"<ctrl>": 0x2, "<shift>": 0x4, "<alt>": 0x1, "<cmd>": 0x8}
+_WIN_VK = {"<space>": 0x20, "<enter>": 0x0D, "<tab>": 0x09, "<esc>": 0x1B, "<backspace>": 0x08,
+           "<insert>": 0x2D, "<delete>": 0x2E, "<home>": 0x24, "<end>": 0x23, "<page_up>": 0x21,
+           "<page_down>": 0x22, "<left>": 0x25, "<up>": 0x26, "<right>": 0x27, "<down>": 0x28,
+           "<caps_lock>": 0x14, "<pause>": 0x13}
+MOD_NOREPEAT = 0x4000
+WM_HOTKEY = 0x0312
+
+
+def to_win(combo: str):
+    """'<ctrl>+<shift>+h' -> (modifier flags, virtual key) for RegisterHotKey."""
+    mods, vk = 0, None
+    for part in combo.split("+"):
+        if part in _WIN_MOD:
+            mods |= _WIN_MOD[part]
+        elif part in _WIN_VK:
+            vk = _WIN_VK[part]
+        elif re.fullmatch(r"<f(\d{1,2})>", part):
+            vk = 0x6F + int(part[2:-1])
+        elif len(part) == 1:
+            vk = ord(part.upper()) if part.isalnum() else ctypes.windll.user32.VkKeyScanW(ord(part)) & 0xFF
+    if vk is None:
+        raise ValueError(f"can't register {combo}")
+    return mods, vk
+
+
+class _HotkeyWindow(QWidget):
+    """Hidden native window that receives WM_HOTKEY messages."""
+
+    def __init__(self, on_id):
+        super().__init__()
+        self.on_id = on_id
+        self.winId()  # create the HWND without showing anything
+
+    def nativeEvent(self, event_type, message):
+        if event_type == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY:
+                self.on_id(int(msg.wParam))
+                return True, 0
+        return False, 0
+
+
+class GlobalShortcuts(QObject):
+    """action -> combo, registered system-wide. `triggered(action)` fires when pressed anywhere."""
+    triggered = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self._win = _HotkeyWindow(self._fired)
+        self._hwnd = int(self._win.winId())
+        self._next = 1
+        self.active = {}      # action -> (id, combo)
+        self.failed = {}      # action -> combo that another program already owns
+
+    def set(self, action, combo):
+        """(Re)bind an action. Returns True if Windows accepted it (or combo is empty)."""
+        self.clear(action)
+        self.failed.pop(action, None)
+        if not combo:
+            return True
+        try:
+            mods, vk = to_win(combo)
+        except ValueError:
+            self.failed[action] = combo
+            return False
+        hid = self._next
+        self._next += 1
+        if ctypes.windll.user32.RegisterHotKey(self._hwnd, hid, mods | MOD_NOREPEAT, vk):
+            self.active[action] = (hid, combo)
+            return True
+        self.failed[action] = combo
+        return False
+
+    def clear(self, action):
+        if action in self.active:
+            hid, _ = self.active.pop(action)
+            ctypes.windll.user32.UnregisterHotKey(self._hwnd, hid)
+
+    def clear_all(self):
+        for a in list(self.active):
+            self.clear(a)
+
+    def _fired(self, hid):
+        for action, (i, _) in self.active.items():
+            if i == hid:
+                self.triggered.emit(action)
+                return
 
 
 class HotkeyListener:

@@ -38,6 +38,7 @@ DEFAULTS = {
     "show_preview": False,          # open the result card after every dictation
     "widget_visibility": "always",  # always | recording
     "custom_instructions": "",      # your personal style rules, added to every cleanup
+    "shortcuts": {},                # action -> combo overrides (see vox/shortcuts.py for actions + defaults)
     "widget_style": "pet",          # pet (pixel companion) | pill (classic bar)
     "pet_name": "Vox",
     "pet_color": "#7C5CFF",         # any hex colour

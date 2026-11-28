@@ -17,6 +17,17 @@ Gemini is the backup for both steps; if one provider fails or hits its free limi
   - **Tap** to start, **tap** again to finish, or
   - **Hold** while you speak and **let go** to finish.
 - The text is pasted where your cursor is (and copied to the clipboard).
+- **Keyboard shortcuts** (change them in *Settings → General → Keyboard shortcuts*):
+
+  | Shortcut | Does |
+  |---|---|
+  | Ctrl+Shift+Space | Talk / finish (tap, or hold while speaking) |
+  | Esc | Cancel dictation (only active while recording) |
+  | Ctrl+Shift+H | Hide / show VOX |
+  | Ctrl+Shift+Q | Quit VOX |
+  | *(assign your own)* | Open last result · Paste last result again · Next writing style · Next output language · Settings · History · Hyper mode · Do a trick |
+
+  Shortcuts are registered with Windows, so other apps don't also react to them; if another program already owns a combo, VOX tells you.
 - **Pixel pet** (default widget): click the pet to talk/finish · hover it for the style/language bubble (and a pat) · drag it anywhere · it naps when idle.
   - Customize in **Settings → Pet** or menu → **Pet**: any colour, 6 shapes (mic, cat, bunny, bear, robot, sprout), accessories, a name, **Shuffle now**, and **Auto-shuffle** (new random look every hour/day).
   - **Hyper mode** (menu → Pet, or Settings → Pet): the pet walks, runs, dances, jumps and waves all over the screen — corners, edges, anywhere — preferring empty desktop areas and avoiding title bars/scrollbars. It only rests on empty desktop, corners or edges; short trips are a quick dash, long trips a teleport (poof!), and if you start scrolling mid-trip it arrives instantly instead of stopping on your page. It picks spots away from your mouse, freezes when the pointer comes near, calms down while you scroll/type, sits still during full-screen videos, and walks home when you turn it off.
