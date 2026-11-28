@@ -1,0 +1,6 @@
+﻿numpy
+sounddevice
+pynput
+pyperclip
+requests
+PySide6

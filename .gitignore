@@ -1,0 +1,18 @@
+# Python / environment
+.venv/
+__pycache__/
+
+# Secrets — never commit
+.env
+
+# Personal data (created locally on first run)
+config.json
+vocab.json
+history.jsonl
+vox.log
+last_recording.wav
+characters/
+
+# Local tools & notes
+.claude/
+VOX todo.txt
