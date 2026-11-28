@@ -4,7 +4,7 @@ import re
 import requests
 
 from .config import secret
-from .stt import gemini_call
+from .stt import gemini_call, strip_thinking
 
 MODES = {
     "raw": "Lightly cleaned dictation: remove filler words and false starts, fix punctuation and obvious grammar. Keep the wording otherwise.",
@@ -137,4 +137,4 @@ def _openai_style(url, key, model, system, user):
     if r.status_code != 200:
         raise RuntimeError(f"LLM {r.status_code}: {r.text[:200]}")
     text = r.json()["choices"][0]["message"]["content"] or ""
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    return strip_thinking(text)              # also catches stray tags like "</thought>"

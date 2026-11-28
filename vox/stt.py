@@ -1,6 +1,7 @@
 """Speech-to-text engines. Each returns the raw transcript string."""
 import base64
 import logging
+import re
 
 import requests
 
@@ -9,6 +10,13 @@ from .recorder import RATE, to_wav_bytes
 
 TIMEOUT = 60
 log = logging.getLogger("vox")
+# AI "thinking" sometimes leaks into the answer as tags (e.g. a stray "</thought>") — never show those
+_THINK_BLOCK = re.compile(r"<(thought|think|thinking)>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_THINK_TAG = re.compile(r"</?(thought|think|thinking)>", re.IGNORECASE)
+
+
+def strip_thinking(text):
+    return _THINK_TAG.sub("", _THINK_BLOCK.sub("", text or "")).strip()
 
 
 def pick(cfg):
@@ -102,7 +110,7 @@ def gemini_call(cfg, body, timeout=(5, 25), max_models=None):
         if r.status_code == 200:
             cands = r.json().get("candidates") or []
             parts = (cands[0].get("content") or {}).get("parts", []) if cands else []
-            return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            return strip_thinking("".join(p.get("text", "") for p in parts if not p.get("thought")))
         err = RuntimeError(f"Gemini {model} {r.status_code}: {r.text[:200]}")
         if r.status_code not in (429, 500, 503, 504):
             break
