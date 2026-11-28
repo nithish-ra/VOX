@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFrame, QHBoxLa
                                QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import assist, hotkey, llm, pipeline, winutil
+from .. import assist, hotkey, llm, pipeline, speech, winutil
 from ..config import DEFAULTS
 from .. import shortcuts as sc
 from ..config import ROOT
@@ -552,12 +552,61 @@ class SettingsDialog(QDialog):
                         "instead of replacing your selection straight away (Ctrl+Z undoes either way).",
                         self.a_edit_prev),
             setting_row("Save to history", "Keep summaries, replies and changes in History.", self.a_hist)))
+        # read aloud
+        sp = dict(DEFAULTS["speech"], **(self.cfg.get("speech") or {}))
+        vs = speech.voices()
+        self.sp_voice = QComboBox()
+        self.sp_voice.addItem("Windows default", "")
+        for vid, name, lang, _g in vs:
+            if not lang.lower().startswith("ta"):
+                self.sp_voice.addItem(f"{name}  ({lang})", vid)
+        self.sp_voice.setCurrentIndex(max(0, self.sp_voice.findData(sp["voice"])))
+        self.sp_voice.setMinimumWidth(240)
+        tvs = speech.tamil_voices()
+        self.sp_tamil = QComboBox()
+        for vid, name, lang, _g in tvs:
+            self.sp_tamil.addItem(f"{name}  ({lang})", vid)
+        if tvs:
+            self.sp_tamil.setCurrentIndex(max(0, self.sp_tamil.findData(sp["tamil_voice"])))
+        else:
+            self.sp_tamil.addItem("Not installed", "")
+            self.sp_tamil.setEnabled(False)
+        self.sp_tamil.setMinimumWidth(240)
+        self.sp_rate = Segmented([("0.75", "0.75×"), ("1.0", "1×"), ("1.25", "1.25×"), ("1.5", "1.5×")],
+                                 f"{float(sp['rate']):.2f}".rstrip("0").rstrip(".") if float(sp["rate"]) != 1 else "1.0")
+        if self.sp_rate.value() is None:
+            self.sp_rate.setValue("1.0")
+        test = button("▶ Test voice", None, self._test_voice)
+        tamil_desc = ("Used automatically for text in Tamil script." if tvs else
+                      "No Tamil voice on this PC — add one in Windows Settings → Time & language → Speech → "
+                      "Add voices → Tamil, then reopen Settings. Until then, Tamil text is read in English letters "
+                      "by the voice above.")
+        v.addWidget(label("READ ALOUD", "section"))
+        v.addWidget(group(
+            setting_row("Voice", f"{k('speak')} reads your selection aloud; 🔊 in a bubble reads it. "
+                        "Indian English voices (Heera, Ravi) suit Tanglish best.", self.sp_voice),
+            setting_row("Tamil voice", tamil_desc, self.sp_tamil),
+            setting_row("Speed", "", self.sp_rate),
+            setting_row("Try it", "Hear the selected voice and speed.", test)))
         v.addWidget(label("Privacy: VOX never watches your screen or messages. It reads only what you select, "
                           "snip or copy, at the moment you ask, and sends it to the AI service you chose "
                           "(screenshots go to Gemini). Your clipboard is restored after reading a selection.",
                           "hint", wrap=True))
         v.addStretch(1)
         return page
+
+    def _test_voice(self):
+        if not hasattr(self, "_tester"):
+            self._tester = speech.Speaker()
+        if self._tester.speaking():
+            self._tester.stop()
+            return
+        cfg = {"speech": self._speech_values()}
+        self._tester.speak("Hi, I'm your VOX voice. Naan unga message ah padichu solluven.", cfg)
+
+    def _speech_values(self):
+        return {"voice": self.sp_voice.currentData() or "", "tamil_voice": self.sp_tamil.currentData() or "",
+                "rate": float(self.sp_rate.value() or 1.0)}
 
     def _writing(self):
         page, v = _page("Writing", "How VOX turns your speech into text.")
@@ -820,6 +869,7 @@ class SettingsDialog(QDialog):
                            pet_click=self.a_click.value(), smart_copy=self.a_smart.isChecked(),
                            smart_copy_min=int(self.a_min.value() or 280), save_history=self.a_hist.isChecked(),
                            edit_preview=self.a_edit_prev.isChecked())
+        c["speech"] = self._speech_values()
         c.update(hotkey=combo, auto_paste=self.t_paste.isChecked(), sound_effects=self.t_sound.isChecked(),
                  show_preview=self.t_preview.isChecked(), widget_visibility=self.vis.value(), widget_style=self.s_look.value(),
                  mode=self.s_mode.value(), output_language=self.s_out.value(), input_language=self.s_in.value(),

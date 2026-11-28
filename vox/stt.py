@@ -1,5 +1,6 @@
 """Speech-to-text engines. Each returns the raw transcript string."""
 import base64
+import json
 import logging
 import re
 
@@ -94,14 +95,18 @@ def gemini_call(cfg, body, timeout=(5, 25), max_models=None):
         models = models[:max_models]
     body = dict(body)
     body["generationConfig"] = dict(body.get("generationConfig", {}), thinkingConfig={"thinkingLevel": "low"})
+    # The first timeout value also limits SENDING the request. Recordings / screenshots are hundreds of KB, which
+    # can't upload in 5 s on a slow connection (e.g. a phone hotspot) -> allow ~1 s per 20 KB (at least the default).
+    payload = json.dumps(body).encode()
+    send_time = min(90.0, max(float(timeout[0]), len(payload) / 1024 / 20))
     err = None
     for model in models:
         try:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": secret("GEMINI_API_KEY")},
-                json=body,
-                timeout=timeout,
+                headers={"x-goog-api-key": secret("GEMINI_API_KEY"), "Content-Type": "application/json"},
+                data=payload,
+                timeout=(send_time, timeout[1]),
             )
         except requests.RequestException as e:  # timeout / network blip -> next model
             err = RuntimeError(f"Gemini {model}: {type(e).__name__}")

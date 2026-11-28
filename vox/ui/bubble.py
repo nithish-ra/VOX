@@ -60,6 +60,7 @@ class AssistBubble(QWidget):
     sayIdeaRequested = Signal()
     offerChosen = Signal(str)            # smart-copy offer: "summary" | "reply"
     replaceRequested = Signal(str)       # change-by-voice preview: put this text in place of the selection
+    speakRequested = Signal(str)         # 🔊 read this bubble aloud
     closed = Signal()
 
     def __init__(self):
@@ -71,6 +72,7 @@ class AssistBubble(QWidget):
         self.accent = QColor(theme.ACCENT)
         self.anchor = None               # global QRect of the pet: the tail points at it
         self.kind = None
+        self.read_text = ""              # what 🔊 / Ctrl+Alt+T reads when this bubble is open
         self._noact = False
         self.auto_close = QTimer(self, singleShot=True, timeout=self.dismiss)
 
@@ -127,6 +129,13 @@ class AssistBubble(QWidget):
                     w.deleteLater()
         self.status.setText("")
         self.tones.hide()
+        self.read_text = ""
+
+    def _speak_btn(self):
+        b = button("🔊", "ghost", lambda: self.speakRequested.emit(self.read_text))
+        b.setFixedWidth(40)
+        b.setToolTip("Read aloud (press again to stop)")
+        return b
 
     def _foot(self, *buttons):
         for b in buttons:
@@ -165,8 +174,10 @@ class AssistBubble(QWidget):
                 todo.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt;")
                 self.body.addWidget(todo)
             full = res.summary + ("\n\nTo do:\n" + "\n".join(f"- {a}" for a in res.actions) if res.actions else "")
+            self.read_text = full
             self._foot(button("Copy", None, lambda: self.copyRequested.emit(full)),
-                       button("Reply ideas", "primary", lambda: self.switchRequested.emit("reply")))
+                       button("Reply ideas", "primary", lambda: self.switchRequested.emit("reply")),
+                       self._speak_btn())
         else:
             self.title.setText("Reply ideas")
             self.meta.setText((res.context + " · " if res.context else "") + "click one to paste it"
@@ -179,9 +190,11 @@ class AssistBubble(QWidget):
             self.tones.show()
             if tone:
                 self.tones.setValue(tone)
+            self.read_text = ". ".join(f"Option {i}: {r}" for i, r in enumerate(res.replies, 1))
             self._foot(button("🎤 Say your idea", "primary", self.sayIdeaRequested.emit),
                        button("More", None, self.moreRequested.emit),
-                       button("Summarize", "ghost", lambda: self.switchRequested.emit("summary")))
+                       button("Summarize", "ghost", lambda: self.switchRequested.emit("summary")),
+                       self._speak_btn())
         self._present(anchor)
 
     def show_note(self, title, msg, anchor, extra=""):
@@ -205,9 +218,10 @@ class AssistBubble(QWidget):
         txt.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; background: {theme.SURFACE2};"
                           f"border-radius: 10px; padding: 10px;")
         self.body.addWidget(txt)
+        self.read_text = new_text
         self._foot(button("Replace", "primary", lambda: self.replaceRequested.emit(new_text)),
                    button("Copy", None, lambda: self.copyRequested.emit(new_text)),
-                   button("Cancel", "ghost", self.dismiss))
+                   button("Cancel", "ghost", self.dismiss), self._speak_btn())
         self._present(anchor)
 
     def show_listening(self):

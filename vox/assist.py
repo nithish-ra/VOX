@@ -211,6 +211,71 @@ def run(kind, cfg, text=None, image=None, source="selection", intent=None, tone=
     return res
 
 
+# ---------- read the window aloud (Ctrl+Alt+T with nothing selected) ----------
+READ_SCRIPT = """You prepare what VOX will READ ALOUD from the window the user is looking at ({what}).
+Output ONLY the words to speak — plain text, no markdown, no quotes, no notes.
+- Find the MAIN content and read it naturally, in its original wording and language (Tanglish stays Tanglish, Tamil script stays Tamil script). Do not summarize or rephrase.
+- Chat (WhatsApp, Telegram…): the visible messages in order as "Name says: message" (messages on the right side are the user's own: "You said: message"). Group a sender's consecutive messages. Skip times, dates, ticks, "typing…", "Today/Yesterday".
+- Email: "From <sender>. Subject: <subject>." then the body (skip signatures' legal footers).
+- Article / web page / document: the title, then the text.
+- Error or dialog: the message and what it asks.
+- Skip menus, buttons, tabs, sidebars, navigation, search boxes, ads, cookie banners, URLs (say "a link"), and long numbers/IDs.
+- Keep it under about {words} words: if there's more, read the first part and end with "…and there's more."
+- If there is nothing worth reading, output exactly: There's nothing to read in this window."""
+
+
+_TRAIL_TICKS = re.compile(r"[\s✓✔]+$")
+
+
+def _tidy_script(text):
+    """Remove read-ticks at line ends. (Times are NOT stripped by rule — 'train at 10:45' is a real message.)"""
+    return "\n".join(_TRAIL_TICKS.sub("", ln) for ln in (text or "").splitlines()).strip()
+
+
+def read_script(cfg, image, words=400):
+    """Screenshot (PNG bytes) -> text to read aloud. Blocking. Returns (text, note)."""
+    text, note = _read_script(cfg, image, words)
+    return _tidy_script(stt.strip_thinking(text)), note
+
+
+def _read_script(cfg, image, words):
+    note = ""
+    if os.environ.get("GEMINI_API_KEY"):
+        try:
+            out = stt.gemini_call(cfg, {
+                "systemInstruction": {"parts": [{"text": READ_SCRIPT.format(what="a screenshot", words=words)}]},
+                "contents": [{"role": "user", "parts": [
+                    {"inline_data": {"mime_type": "image/png", "data": base64.b64encode(image).decode()}},
+                    {"text": "Here is the window. Write what to read aloud."}]}],
+                "generationConfig": {"temperature": 0.2},
+            }, timeout=(5, 30))
+            if out.strip():
+                return out.strip(), note
+        except Exception as e:
+            log.warning("read window: Gemini couldn't read the screenshot (%s); using Windows text recognition", e)
+    from . import ocr
+    found = ocr.read_text(image)
+    if len(found) < 20:
+        raise RuntimeError("Couldn't read any text in this window")
+    note = "read with Windows text recognition"
+    system = READ_SCRIPT.format(what="its text was extracted by OCR, so it includes menus and buttons", words=words) + (
+        "\n- OCR note: in chats, each message line usually ENDS with its own timestamp (e.g. '… 5:41 pm' or "
+        "'… 17:41'), sometimes followed by ticks — drop those timestamps, but keep times that are part of what "
+        "someone wrote (e.g. 'train at 10:45').")
+    user = f"<window_text>\n{found[:MAX_CHARS]}\n</window_text>"
+    # this path runs when Gemini couldn't be reached, so ask Groq first (plain text, not JSON)
+    if os.environ.get("GROQ_API_KEY"):
+        try:
+            return stt.strip_thinking(llm._openai_style("https://api.groq.com/openai/v1/chat/completions",
+                                                        secret("GROQ_API_KEY"), cfg["groq_llm_model"], system, user)), note
+        except Exception as e:
+            log.warning("read window: Groq failed too (%s)", e)
+    out = stt.gemini_call(cfg, {"systemInstruction": {"parts": [{"text": system}]},
+                                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                                "generationConfig": {"temperature": 0.2}}, timeout=(4, 15), max_models=1)
+    return out.strip(), note
+
+
 def _save(res):
     body = res.summary if res.kind == "summary" else "\n".join(f"- {r}" for r in res.replies)
     if res.actions:

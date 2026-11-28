@@ -17,6 +17,8 @@ ACTIONS = [
     ("reply", "Reply ideas", "R for Reply — suggestions for the message you selected (or the window). "
      "Click one to paste it.", "<ctrl>+<alt>+r"),
     ("snip", "Snip & read", "A for Area — drag a box around anything on screen.", "<ctrl>+<alt>+a"),
+    ("speak", "Read aloud", "T for Tell me — reads the text you selected (or VOX's open bubble) aloud. "
+     "Press again or Esc to stop.", "<ctrl>+<alt>+t"),
     ("edit", "Change selection by voice", "C for Change — select text, press, say what to change "
      "(\"make it shorter\", \"translate to English\"…), press again. Ctrl+Z undoes it.", "<ctrl>+<alt>+c"),
     ("toggle_widget", "Hide / show VOX", "H for Hide — VOX keeps working (sounds + tray icon).", "<ctrl>+<alt>+h"),

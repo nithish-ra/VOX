@@ -2,14 +2,21 @@
 
 Speak in English, Tamil or Tanglish → VOX transcribes, cleans up, formats, and pastes into whatever app you're in.
 
-**Pipeline:** mic → Groq Whisper large-v3 (speech-to-text) → Groq Llama 3.3 70B (cleanup/format) → clipboard + auto-paste.
-Gemini is the backup for both steps; if one provider fails or hits its free limit, VOX retries with the other.
+**Pipeline:** mic → speech-to-text (*Auto*: Gemini for Tamil / Tanglish, Groq Whisper large-v3 for English) → cleanup & formatting (*Auto*: Gemini for Tamil / Tanglish, Groq gpt-oss-120b for English) → clipboard + auto-paste.
+If one provider fails or hits its free limit, VOX retries with the other.
 
 ## Setup (once)
 1. Run `setup.bat` (already done if `.venv` exists).
 2. Get a free key at https://console.groq.com/keys → paste into `.env` as `GROQ_API_KEY=...`
 3. (Recommended) free Gemini key at https://aistudio.google.com/apikey → `GEMINI_API_KEY=...`
 4. Run `check.bat` — everything should say OK.
+5. (Optional) **Tamil voice for Read aloud** (Ctrl+Alt+T). VOX reads aloud with Windows' built-in voices. English and Tanglish work out of the box (the Indian English voices *Heera* / *Ravi* sound best). To hear **Tamil script** with real Tamil pronunciation, install Windows' Tamil voice:
+   1. Windows **Settings → Time & language → Language & region**.
+   2. **Add a language → Tamil (India)** (skip if it's already listed).
+   3. **⋯ next to Tamil (India) → Language options** → make sure **Text-to-speech / Speech** is installed.
+   4. **Restart Windows**, then restart VOX.
+
+   Check it worked: `check.bat` shows `tamil voice: OK`, and *Settings → Assist → Read aloud → Tamil voice* lists it. (Narrator "natural voices" only work inside Narrator — apps like VOX can't use them.) Without a Tamil voice, VOX still reads Tamil text, converted to English letters.
 
 ## Use
 - Double-click **`VOX.bat`** (or turn on *Settings → Start with Windows*). A pill appears at the bottom of the screen and a VOX icon in the tray.
@@ -25,6 +32,7 @@ Gemini is the backup for both steps; if one provider fails or hits its free limi
   | E | Summarize the selection (or the window) | **E**xplain |
   | R | Reply ideas for the selection (or the window) | **R**eply |
   | A | Snip an area, then Summarize or Reply ideas | **A**rea |
+  | T | Read aloud — the selected text (copied WhatsApp chats are read as a conversation, without dates/times), or VOX's open bubble; with nothing selected it reads the main content of the window you're in. Windows' built-in voices; press again or Esc to stop. 🔊 in bubbles does the same | **T**ell me |
   | C | Change the selected text by voice — press, say *"make it shorter"* / *"translate to English"* / *"Tanglish la maathu"*, press again; Ctrl+Z undoes | **C**hange |
   | H | Hide / show VOX | **H**ide |
   | Q | Quit VOX | **Q**uit |

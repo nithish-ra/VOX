@@ -39,6 +39,8 @@ DEFAULTS = {
     "widget_visibility": "always",  # always | recording
     "custom_instructions": "",      # your personal style rules, added to every cleanup
     "shortcuts": {},                # action -> combo overrides (see vox/shortcuts.py for actions + defaults)
+    # Read aloud (Windows voices, offline): "" = Windows default voice; rate 0.5 - 2
+    "speech": {"voice": "", "tamil_voice": "", "rate": 1.0},
     # Assist modes (summary / reply ideas) — only run when you trigger them; nothing is watched in the background
     "assist": {
         "reply_language": "same",       # same (as the message) | tanglish | english | tamil

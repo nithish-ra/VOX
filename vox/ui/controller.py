@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .. import hotkey, pipeline, sounds, stt, winutil
 from .. import assist as assist_mod
+from .. import speech
 from .. import edit as edit_mod
 from ..config import DEFAULTS as _CFG_DEFAULTS
 from .. import shortcuts as sc
@@ -58,6 +59,8 @@ class Bridge(QObject):
     assist_failed = Signal(str, int)
     edit_done = Signal(object, int)
     edit_failed = Signal(str, int)
+    script_ready = Signal(str, int)
+    script_failed = Signal(str, int)
 
 
 def friendly(err: str) -> str:
@@ -124,6 +127,13 @@ class Controller(QObject):
         self.shortcuts.triggered.connect(self._shortcut)
         # assist modes (summary / reply ideas) — only ever run on your action
         self.bubble = AssistBubble()
+        self.speaker = speech.Speaker()
+        self._speak_quiet = False
+        self._script_pending = False   # preparing a read-aloud script from the window
+        self.speaker.started.connect(self._speak_started)
+        self.speaker.finished.connect(self._speak_finished)
+        self.speaker.failed.connect(self._speak_failed)
+        threading.Thread(target=speech.voices, daemon=True).start()   # Settings lists them instantly later
         self.snip = None
         self._assist_seq = 0
         self._assist_pending = False
@@ -169,6 +179,8 @@ class Controller(QObject):
         b.assist_failed.connect(self._assist_failed)
         b.edit_done.connect(self._edit_done)
         b.edit_failed.connect(self._edit_failed)
+        b.script_ready.connect(self._script_ready)
+        b.script_failed.connect(self._script_failed)
         bb = self.bubble
         bb.pasteRequested.connect(self._paste_reply)
         bb.copyRequested.connect(lambda t: (QGuiApplication.clipboard().setText(t), bb.flash("Copied ✓")))
@@ -179,6 +191,7 @@ class Controller(QObject):
         bb.offerChosen.connect(lambda k: self._assist_go(k, text=self._offer_text, source="copied"))
         bb.closed.connect(self._bubble_closed)
         bb.replaceRequested.connect(self._edit_replace)
+        bb.speakRequested.connect(lambda t: self.read_aloud(t))
         QGuiApplication.clipboard().dataChanged.connect(self._clip_changed)
 
     def _make_widget(self):
@@ -616,6 +629,123 @@ class Controller(QObject):
         self._show("error", "Couldn't change that", friendly(msg), 6000)
         self._arm_cancel(False)
 
+    # ---------- read aloud (Ctrl+Alt+T) ----------
+    def read_aloud(self, text=None):
+        """Read the selection (or the open bubble / given text) aloud. Pressing again stops."""
+        if self.speaker.speaking():
+            self.speaker.stop()
+            return
+        if self._script_pending:
+            self._cancel_script()
+            return
+        if self.rec.recording or self.busy or self.snip is not None:
+            return
+        from_bubble = False
+        if text is None:
+            fg = winutil.foreground()
+            if fg and _is_own(fg) and self._last_fg:
+                winutil.focus(self._last_fg)
+                fg = winutil.foreground()
+            if fg and not _is_own(fg):
+                self._reading_sel = True
+                try:
+                    text = capture.read_selection()
+                finally:
+                    QTimer.singleShot(600, lambda: setattr(self, "_reading_sel", False))
+            if not text and self.bubble.isVisible() and self.bubble.read_text:
+                text, from_bubble = self.bubble.read_text, True
+            if not text and fg and not _is_own(fg):
+                self._read_window(fg)
+                return
+        else:
+            from_bubble = self.bubble.isVisible()
+        if not text or not text.strip():
+            self._show("warn", "Select some text first",
+                       f"Then press {self.sc_text('speak')} and I'll read it aloud", 3500)
+            return
+        self._speak_quiet = from_bubble              # the bubble is already on screen: no extra text bubble
+        self.revert.stop()
+        if isinstance(self.pill, Pet):
+            self.pill.set_state("speak", "" if from_bubble else "Getting ready to read…",
+                                "" if from_bubble else f"{self.sc_text('speak')} or Esc to stop")
+        else:
+            self.pill.set_state("busy", "Getting ready to read", "")
+        self._reveal()
+        self.speaker.speak(text, self.cfg)
+        self._arm_cancel(True)
+
+    def _read_window(self, fg):
+        """Nothing selected: Gemini looks at the window and writes what to read (main content only)."""
+        img = capture.grab_window(fg, hide=[self.pill, self.bubble, self.card])
+        if img is None:
+            self._show("warn", "Select some text first", f"Then press {self.sc_text('speak')}", 3500)
+            return
+        png = capture.to_png(img)
+        self._assist_seq += 1
+        seq = self._assist_seq
+        self._script_pending = True
+        self.revert.stop()
+        if isinstance(self.pill, Pet):
+            self.pill.reading = True
+        self.pill.set_state("busy", "Looking at your screen", f"{self.sc_text('speak')} or Esc to stop")
+        self._reveal()
+        self._arm_cancel(True)
+        cfg = dict(self.cfg)
+
+        def work():
+            try:
+                text, _note = assist_mod.read_script(cfg, png)
+                self.b.script_ready.emit(text, seq)
+            except Exception as e:
+                log.exception("read window aloud failed")
+                self.b.script_failed.emit(str(e), seq)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _script_ready(self, text, seq):
+        if seq != self._assist_seq or not self._script_pending:
+            return                                         # cancelled meanwhile
+        self._script_pending = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+        self._speak_quiet = False
+        self.speaker.speak(text, self.cfg)
+
+    def _script_failed(self, msg, seq):
+        if seq != self._assist_seq or not self._script_pending:
+            return
+        self._script_pending = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+        self._show("warn", "Couldn't read this window", friendly(msg), 6000)
+        self._arm_cancel(False)
+
+    def _cancel_script(self):
+        self._assist_seq += 1
+        self._script_pending = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+        self._show("idle")
+        self._arm_cancel(False)
+
+    def _speak_started(self):
+        self.pill.level_fn = self.speaker.level        # the pet's mouth follows the speech
+        if isinstance(self.pill, Pet):
+            self.pill.set_state("speak", "" if self._speak_quiet else "Reading aloud",
+                                "" if self._speak_quiet else f"{self.sc_text('speak')} or Esc to stop")
+        else:
+            self.pill.set_state("busy", "Reading aloud", "Esc to stop")
+
+    def _speak_finished(self):
+        self.pill.level_fn = lambda: self.rec.level
+        if self.pill.state in ("speak", "busy") and not self.busy and not self.rec.recording:
+            self._show("idle")
+        self._arm_cancel(False)
+
+    def _speak_failed(self, msg):
+        self.pill.level_fn = lambda: self.rec.level
+        self._show("warn", "Couldn't read that aloud", friendly(msg), 6000)
+        self._arm_cancel(False)
+
     # ---------- keyboard shortcuts ----------
     def sc_text(self, action):
         return hotkey.display(sc.get(self.cfg, action))
@@ -638,7 +768,7 @@ class Controller(QObject):
         return bad
 
     def _arm_cancel(self, on):
-        on = on or self.bubble.isVisible() or self._assist_pending
+        on = on or self.bubble.isVisible() or self._assist_pending or self.speaker.speaking() or self._script_pending
         if on and not self._keys_paused:
             self.shortcuts.set("cancel", sc.get(self.cfg, "cancel"))
         else:
@@ -648,7 +778,11 @@ class Controller(QObject):
         if self._keys_paused:
             return
         if action == "cancel":
-            if self.bubble.isVisible() and not self.rec.recording:
+            if self.speaker.speaking():
+                self.speaker.stop()
+            elif self._script_pending:
+                self._cancel_script()
+            elif self.bubble.isVisible() and not self.rec.recording:
                 self.bubble.dismiss()
             elif self._assist_pending and not self.busy:
                 self._assist_cancel()
@@ -660,6 +794,8 @@ class Controller(QObject):
                 self._show("warn", "Cancelled", "", 1500)
         elif action == "edit":
             self.edit_by_voice()
+        elif action == "speak":
+            self.read_aloud()
         elif action in ("summarize", "reply"):
             self.assist("summary" if action == "summarize" else "reply")
         elif action == "snip":
@@ -885,6 +1021,8 @@ class Controller(QObject):
                     lambda: QTimer.singleShot(120, lambda: self.assist("summary"))).setEnabled(idle)
         m.addAction("Reply ideas" + hint("reply"),
                     lambda: QTimer.singleShot(120, lambda: self.assist("reply"))).setEnabled(idle)
+        m.addAction("Read aloud" + hint("speak"),
+                    lambda: QTimer.singleShot(120, self.read_aloud)).setEnabled(idle)
         m.addAction("Change selection by voice" + hint("edit"),
                     lambda: QTimer.singleShot(120, self.edit_by_voice)).setEnabled(idle)
         m.addAction("Snip && read" + hint("snip"),            # && = a real "&" in menus
@@ -1000,6 +1138,8 @@ class Controller(QObject):
     def start(self):
         if self.busy or self.rec.recording:
             return
+        if self.speaker.speaking():
+            self.speaker.stop()                     # don't record VOX's own voice
         fg = winutil.foreground()
         if fg and not _is_own(fg):
             self.target = fg
@@ -1241,6 +1381,7 @@ class Controller(QObject):
 
     def quit(self):
         self.shortcuts.clear_all()
+        self.speaker.stop()
         self.bubble.hide()
         if self.rec.recording:
             self.rec.stop()

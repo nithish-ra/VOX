@@ -96,6 +96,18 @@ def check(cfg, vocab):
     except Exception as e:
         ok = False
         print(f"[FAIL] microphone: {e}")
+    try:  # read aloud: informational only (a Tamil voice is optional)
+        from . import speech
+        vs = speech.voices()
+        tv = speech.tamil_voices()
+        print(f"[ OK ] read-aloud voices: {len(vs)} installed")
+        if tv:
+            print(f"[ OK ] tamil voice: {', '.join(v[1] for v in tv)}")
+        else:
+            print("[ -- ] tamil voice: not installed (optional — Tamil text is read in English letters; "
+                  "see README → Setup step 5)")
+    except Exception as e:
+        print(f"[ -- ] read-aloud voices: couldn't check ({e})")
     print("All good." if ok else "Fix the items above.")
 
 

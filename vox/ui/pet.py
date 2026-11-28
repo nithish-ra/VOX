@@ -345,7 +345,7 @@ class Pet(QWidget):
         return r.translated(QPointF(self.pos())).toAlignedRect()
 
     def bubble_on(self):
-        if self.state in ("hi", "busy") and not self.title:   # silent cheer / thinking next to a comic bubble
+        if self.state in ("hi", "busy", "speak") and not self.title:   # silent next to a comic bubble
             return self.hover is not None or self._menu_open
         return (self.state != "idle" or self.hover is not None or self._menu_open
                 or time.time() < self._linger)
@@ -400,7 +400,7 @@ class Pet(QWidget):
             self._quiet_since = None
 
     def _tick(self):
-        if self.state == "rec":
+        if self.state in ("rec", "speak"):
             lvl = self.level_fn()
             prev = self.levels[-1] if self.levels else 0
             self.levels.append(max(lvl, prev * 0.55))
@@ -535,6 +535,8 @@ class Pet(QWidget):
             return {"dance": "dancing", "jump": "jumping"}[act]
         if act == "wave":
             return "happy"
+        if st == "speak":                      # reading aloud: mouth frames follow the voice
+            return "talking"
         if st == "rec":
             return "talking" if self._speaking else "listening"
         named = {"busy": "thinking", "done": "happy", "hi": "happy", "warn": "confused", "error": "error"}.get(st)
@@ -574,7 +576,7 @@ class Pet(QWidget):
             cheer = bob < -1
         elif st == "idle":
             bob = 0 if petted else int(t / (1.2 if asleep else 0.6)) % 2
-        elif st == "rec":
+        elif st in ("rec", "speak"):
             bob = 0 if self.skin is not None else (1 if self._mouth > 0.3 else 0)
         elif st == "busy":
             bob = int(t / 0.3) % 2
@@ -737,7 +739,7 @@ class Pet(QWidget):
             self._skin_state, self._skin_t, self._skin_src = want, now, src
         frames = sk.frames(src)
         n = len(frames)
-        if st == "rec" and src == "talking" and n > 1:
+        if st in ("rec", "speak") and src == "talking" and n > 1:
             # mouth follows your (smoothed) voice, changing at most ~11 times a second like real lip-sync
             target = min(n - 1, int(round(min(1.0, self._mouth * 1.8) * (n - 1))))
             if target != self._mouth_idx and now - self._mouth_t >= 0.09:
@@ -866,7 +868,7 @@ class Pet(QWidget):
                 dot(7, 10, "mouth")
                 dot(8, 10, "mouth")
             cheeks()
-        elif st == "rec":
+        elif st in ("rec", "speak"):
             lines() if (t % 5.0) < 0.12 else eyes()
             xs = (6, 7, 8, 9) if self._mouth > 0.35 else (7, 8)
             for x in xs:
@@ -906,7 +908,7 @@ class Pet(QWidget):
                 dot(x, y, "mouth")
 
     def _paint_fx(self, dot, glyph, st, t, dt, asleep, petted, act=None, step=0):
-        if st == "rec" and not act:
+        if st in ("rec", "speak") and not act:
             if not self.effects.get("waves", True):
                 return
         elif not self.effects.get("particles", True):
@@ -924,7 +926,7 @@ class Pet(QWidget):
         if act == "wave" and int(t / 0.4) % 2:
             glyph(HEART, 17, -4, "heart", 200)
             return
-        if st == "rec":
+        if st in ("rec", "speak"):
             pulse = int(t * 6) % 3
             for arc, need in ((ARC1, 0.06), (ARC2, 0.3)):
                 if self._mouth > need:
