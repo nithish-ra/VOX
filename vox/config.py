@@ -13,7 +13,7 @@ LAST_WAV_PATH = ROOT / "last_recording.wav"
 
 DEFAULTS = {
     # Toggle recording from anywhere. pynput syntax.
-    "hotkey": "<ctrl>+<shift>+<space>",
+    "hotkey": "<ctrl>+<alt>+<space>",
     # Speech-to-text: auto (English->Groq, Tamil/Tanglish->Gemini) | groq | gemini
     "stt_engine": "auto",
     # Cleanup / formatting: auto (English->Groq, Tamil/Tanglish->Gemini) | groq | gemini | none
@@ -39,6 +39,20 @@ DEFAULTS = {
     "widget_visibility": "always",  # always | recording
     "custom_instructions": "",      # your personal style rules, added to every cleanup
     "shortcuts": {},                # action -> combo overrides (see vox/shortcuts.py for actions + defaults)
+    # Assist modes (summary / reply ideas) — only run when you trigger them; nothing is watched in the background
+    "assist": {
+        "reply_language": "same",       # same (as the message) | tanglish | english | tamil
+        "reply_tone": "friendly",       # casual | friendly | formal
+        "reply_length": "short",        # short | medium | long
+        "reply_count": 3,               # 2 - 4 suggestions
+        "summary_length": "short",      # line | short | detailed
+        "summary_language": "same",     # same | english | tanglish | tamil
+        "fallback": "window",           # nothing selected -> read the window | ask to snip
+        "smart_copy": False,            # offer summary/reply when you copy a long text (off by default)
+        "smart_copy_min": 280,          # characters
+        "save_history": True,
+        "pet_click": "dictate",         # what clicking the pet does: dictate | summary | reply
+    },
     "widget_style": "pet",          # pet (pixel companion) | pill (classic bar)
     "pet_name": "Vox",
     "pet_color": "#7C5CFF",         # any hex colour
@@ -55,7 +69,7 @@ DEFAULTS = {
     "widget_y": None,
     "pet_x": None,
     "pet_y": None,
-    "config_version": 3,
+    "config_version": 4,
 }
 
 
@@ -95,6 +109,13 @@ class Config(dict):
             if self["llm_engine"] == "groq":
                 self["llm_engine"] = "auto"
             self["config_version"] = 3
+        # v4: one consistent shortcut family (Ctrl+Alt + first letter). Old Ctrl+Shift defaults move over, and
+        # combos saved with layout letters (e.g. 'ḥ' from Ctrl+Alt+H on AltGr keyboards) never worked -> reset.
+        if saved and saved.get("config_version", 1) < 4:
+            if self["hotkey"] == "<ctrl>+<shift>+<space>":
+                self["hotkey"] = "<ctrl>+<alt>+<space>"
+            self["shortcuts"] = {}
+            self["config_version"] = 4
         self.save()
 
     def save(self):
@@ -115,7 +136,15 @@ def save_env(updates):
             lines[i] = f"{k}={updates[k]}"
             done.add(k)
     lines += [f"{k}={v}" for k, v in updates.items() if k not in done]
-    ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    new = "\n".join(lines) + "\n"
+    for k, v in updates.items():
+        os.environ[k] = v
+    if ENV_PATH.exists():
+        old = ENV_PATH.read_text(encoding="utf-8-sig")
+        if old == new:
+            return
+        ENV_PATH.with_name(".env.bak").write_text(old, encoding="utf-8")   # previous keys, just in case
+    ENV_PATH.write_text(new, encoding="utf-8")
     for k, v in updates.items():
         os.environ[k] = v
 

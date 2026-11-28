@@ -4,6 +4,7 @@ __pycache__/
 
 # Secrets — never commit
 .env
+.env.bak
 
 # Personal data (created locally on first run)
 config.json

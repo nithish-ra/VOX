@@ -201,6 +201,8 @@ class Pet(QWidget):
         self.gaze = (0, 0)
         self.track_gaze = True
         self.fx = "spark"
+        self.reading = False       # assist: reading glasses while VOX reads your selection / screen
+        self.hold = False          # stay put (a speech bubble is attached to the pet)
         self.action = None         # hyper-mode activity: walk | run | dance | jump | wave | look | sit
         self.act_t = 0.0
         self.facing = 1
@@ -336,6 +338,8 @@ class Pet(QWidget):
         return r.translated(QPointF(self.pos())).toAlignedRect()
 
     def bubble_on(self):
+        if self.state == "hi" and not self.title:      # a silent cheer (e.g. next to a comic bubble)
+            return self.hover is not None or self._menu_open
         return (self.state != "idle" or self.hover is not None or self._menu_open
                 or time.time() < self._linger)
 
@@ -688,6 +692,12 @@ class Pet(QWidget):
             for x, y, c in _ACC.get(acc, []):
                 dot(x, y, c)
         self._paint_face(dot, st, t, asleep, petted, act)
+        if st == "busy" and self.reading and acc != "shades":      # round reading glasses
+            for ex in (3, 9):
+                for x, y in ((0, 7), (0, 8), (0, 9), (3, 7), (3, 8), (3, 9), (1, 6), (2, 6), (1, 10), (2, 10)):
+                    dot(ex + x, y, "gold")
+            dot(7, 7, "gold")
+            dot(8, 7, "gold")
         if acc == "shades":
             for x, y, c in _ACC["shades"]:
                 dot(x, y, c)

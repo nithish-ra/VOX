@@ -13,21 +13,30 @@ Gemini is the backup for both steps; if one provider fails or hits its free limi
 
 ## Use
 - Double-click **`VOX.bat`** (or turn on *Settings → Start with Windows*). A pill appears at the bottom of the screen and a VOX icon in the tray.
-- Click into any app, then use **Ctrl+Shift+Space**:
+- Click into any app, then use **Ctrl+Alt+Space**:
   - **Tap** to start, **tap** again to finish, or
   - **Hold** while you speak and **let go** to finish.
 - The text is pasted where your cursor is (and copied to the clipboard).
-- **Keyboard shortcuts** (change them in *Settings → General → Keyboard shortcuts*):
+- **Keyboard shortcuts — one rule: Ctrl+Alt + the first letter of what it does** (change them in *Settings → General*):
 
-  | Shortcut | Does |
-  |---|---|
-  | Ctrl+Shift+Space | Talk / finish (tap, or hold while speaking) |
-  | Esc | Cancel dictation (only active while recording) |
-  | Ctrl+Shift+H | Hide / show VOX |
-  | Ctrl+Shift+Q | Quit VOX |
-  | *(assign your own)* | Open last result · Paste last result again · Next writing style · Next output language · Settings · History · Hyper mode · Do a trick |
+  | Ctrl+Alt + | Does | Remember |
+  |---|---|---|
+  | Space | Talk / finish (tap, or hold while speaking) | **S**peak |
+  | E | Summarize the selection (or the window) | **E**xplain |
+  | R | Reply ideas for the selection (or the window) | **R**eply |
+  | A | Snip an area, then Summarize or Reply ideas | **A**rea |
+  | H | Hide / show VOX | **H**ide |
+  | Q | Quit VOX | **Q**uit |
+  | O | Open last result | **O**pen |
+  | V | Paste last result again | V = paste |
+  | W | Next writing style | **W**riting |
+  | L | Next output language | **L**anguage |
+  | , | Settings | like Ctrl+, in apps |
+  | P | Hyper mode on / off | **P**lay |
+  | D | Do a trick | **D**ance |
+  | **Esc** | Cancel dictation / close the bubble | only active while recording or a bubble is open |
 
-  Shortcuts are registered with Windows, so other apps don't also react to them; if another program already owns a combo, VOX tells you.
+  Why Ctrl+Alt: Ctrl+Shift combos clash with Chrome, VS Code and Office (reopen tab, close window, replace…). Shortcuts are registered with Windows, so other apps don't also react; if another program already owns a combo, VOX tells you once and marks it in Settings. The shortcut box records the physical key, so keyboard layouts where Ctrl+Alt types special letters work too.
 - **Pixel pet** (default widget): click the pet to talk/finish · hover it for the style/language bubble (and a pat) · drag it anywhere · it naps when idle.
   - Customize in **Settings → Pet** or menu → **Pet**: any colour, 6 shapes (mic, cat, bunny, bear, robot, sprout), accessories, a name, **Shuffle now**, and **Auto-shuffle** (new random look every hour/day).
   - **Hyper mode** (menu → Pet, or Settings → Pet): the pet walks, runs, dances, jumps and waves all over the screen — corners, edges, anywhere — preferring empty desktop areas and avoiding title bars/scrollbars. It only rests on empty desktop, corners or edges; short trips are a quick dash, long trips a teleport (poof!), and if you start scrolling mid-trip it arrives instantly instead of stopping on your page. It picks spots away from your mouse, freezes when the pointer comes near, calms down while you scroll/type, sits still during full-screen videos, and walks home when you turn it off.
@@ -36,6 +45,12 @@ Gemini is the backup for both steps; if one provider fails or hits its free limi
   - Switch back to the bar via menu → Pet → *Use pixel pet* or *Settings → General → Widget look*.
 - On the classic bar: **mic** = start/stop · **Message ▾ / Tanglish ▾** = quick switch · **⋯** or right-click = menu · drag to move.
 - **Writing styles:** Raw · Message · Email · Notes · Professional · **Prompt** (turns what you say into a clean prompt for ChatGPT / Claude / Gemini — it writes the prompt, it doesn't do the task).
+- **Assist — no voice needed** (Settings → *Assist*):
+  - **Summarize** (Ctrl+Alt+S): select text in any app (or select nothing to read the whole window) → the pet pops a comic speech bubble with the key points and to-dos.
+  - **Reply ideas** (Ctrl+Alt+R): select a message or chat → 3 suggestions in the *same language as the message* (Tanglish → Tanglish). **Click one to paste it** into your app. Switch tone (casual / friendly / formal), get *More*, or **Say your idea** and VOX writes the reply around what you said.
+  - **Snip & read** (Ctrl+Alt+A): drag a box around anything on screen (chats, images, error messages) — read by Gemini.
+  - **Smart copy** (off by default): after you copy a long text, the pet offers to summarize it or suggest replies.
+  - Privacy: VOX never watches your screen or messages — it reads only what you select, snip or copy, when you ask. Your clipboard is restored after reading a selection. Terminals are never sent Ctrl+C (it could stop a running program); VOX reads the window image instead.
 - After a dictation, **click the pill** to open the result card: edit, **rewrite as** another style/language, **Insert** back into your app (Ctrl+Enter).
 - **History** (menu → History…) — search and copy everything you've dictated.
 

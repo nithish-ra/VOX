@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFrame, QHBoxLa
                                QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import hotkey, llm, pipeline, winutil
+from .. import assist, hotkey, llm, pipeline, winutil
+from ..config import DEFAULTS
 from .. import shortcuts as sc
 from ..config import ROOT
 from . import icons, theme
@@ -17,7 +18,7 @@ from . import skins
 from .pet import ACCESSORIES, COLORS, DEFAULT_EFFECTS, EFFECTS, SHAPES, SIZES, SPEEDS, PetPreview
 from .widgets import ChipGroup, Segmented, Toggle, button, group, label, setting_row
 
-PAGES = ["General", "Pet", "Writing", "Vocabulary", "Engines & keys", "About"]
+PAGES = ["General", "Pet", "Writing", "Assist", "Vocabulary", "Engines & keys", "About"]
 SHUFFLE = [("off", "Off"), ("hourly", "Every hour"), ("daily", "Every day")]
 
 
@@ -126,33 +127,93 @@ def _page(title, subtitle):
     return scroll, v
 
 
+class KeyCapture(QLineEdit):
+    """Records the PHYSICAL keys you press (Windows virtual-key codes), so the keyboard layout doesn't matter:
+    on layouts where Ctrl+Alt types special letters (ḥ, ś, æ…) it still records Ctrl+Alt+H."""
+    changed = Signal(str)
+
+    def __init__(self, combo="", allow_plain=False, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setFixedWidth(180)
+        self.setCursor(Qt.PointingHandCursor)
+        self.allow_plain = allow_plain
+        self.combo = ""
+        self.set_combo(combo)
+
+    def set_combo(self, combo):
+        self.combo = combo or ""
+        self.setText(hotkey.display(self.combo))
+        self.setPlaceholderText("Click, then press keys")
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        self.setText("")
+        self.setPlaceholderText("Press the new combination…")
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.setText(hotkey.display(self.combo))
+        self.setPlaceholderText("Click, then press keys")
+
+    def event(self, e):                      # let Tab be captured as a key, not move focus
+        if e.type() == e.Type.KeyPress and e.key() in (Qt.Key_Tab, Qt.Key_Backtab):
+            self.keyPressEvent(e)
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        m = e.modifiers()
+        mods = [tok for flag, tok in ((Qt.ControlModifier, "<ctrl>"), (Qt.AltModifier, "<alt>"),
+                                      (Qt.ShiftModifier, "<shift>"), (Qt.MetaModifier, "<cmd>")) if m & flag]
+        vk = e.nativeVirtualKey()
+        if vk in (0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5) or e.key() in (
+                Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta, Qt.Key_AltGr):
+            self.setText(hotkey.display("+".join(mods)) + "+…" if mods else "")   # still choosing modifiers
+            return
+        key = None
+        if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
+            key = chr(vk).lower()
+        elif 0x70 <= vk <= 0x87:
+            key = f"<f{vk - 0x6F}>"
+        elif vk in hotkey.VK_NAME:
+            key = hotkey.VK_NAME[vk]
+        if key is None:
+            self.setText("That key can't be used")
+            return
+        if not mods and not key.startswith("<f") and not (self.allow_plain and key == "<esc>"):
+            self.setText("Add Ctrl / Alt / Shift")
+            return
+        self.combo = "+".join(mods + [key])
+        self.setText(hotkey.display(self.combo))
+        self.changed.emit(self.combo)
+        self.clearFocus()
+
+
 class ShortcutEdit(QWidget):
     """Key-combination box with a clear (✕) button."""
 
-    def __init__(self, combo, clearable=True, parent=None):
+    def __init__(self, combo, clearable=True, allow_plain=False, parent=None):
         super().__init__(parent)
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(4)
-        self.edit = QKeySequenceEdit()
-        self.edit.setMaximumSequenceLength(1)
-        self.edit.setFixedWidth(180)
+        self.edit = KeyCapture(combo, allow_plain)
         h.addWidget(self.edit)
-        self.clear = button("✕", "ghost", lambda: self.edit.clear())
+        self.clear = button("✕", "ghost", lambda: self.edit.set_combo(""))
         self.clear.setFixedWidth(30)
         self.clear.setToolTip("Remove this shortcut")
         keep = self.clear.sizePolicy()
         keep.setRetainSizeWhenHidden(True)        # rows line up even where there's no ✕
         self.clear.setSizePolicy(keep)
+        h.addWidget(self.clear)                   # parent it FIRST: showing an unparented widget makes a window
         self.clear.setVisible(clearable)
-        h.addWidget(self.clear)
-        self.set_combo(combo)
 
     def set_combo(self, combo):
-        self.edit.setKeySequence(QKeySequence(hotkey.to_qt(combo)) if combo else QKeySequence())
+        self.edit.set_combo(combo)
 
-    def sequence(self):
-        return self.edit.keySequence().toString(QKeySequence.PortableText)
+    def combo(self):
+        return self.edit.combo
 
 
 class SettingsDialog(QDialog):
@@ -196,7 +257,8 @@ class SettingsDialog(QDialog):
         right = QVBoxLayout()
         right.setSpacing(0)
         self.stack = QStackedWidget()
-        for build in (self._general, self._pet, self._writing, self._vocab, self._engines, self._about):
+        for build in (self._general, self._pet, self._writing, self._assist_page, self._vocab, self._engines,
+                      self._about):
             self.stack.addWidget(build())
         right.addWidget(self.stack, 1)
 
@@ -220,14 +282,14 @@ class SettingsDialog(QDialog):
         """Validate every shortcut box. Returns ({action: combo}, error message or None)."""
         out, seen = {}, {}
         for key, title, _d, _def in sc.ACTIONS:
-            seq = self.sc_edits[key].sequence()
-            if not seq:
+            combo = self.sc_edits[key].combo()
+            if not combo:
                 if key == "dictate":
                     return out, "The Talk / finish shortcut can't be empty."
                 out[key] = ""
                 continue
             try:
-                combo = hotkey.from_qt(seq, allow_plain=key in sc.ALLOW_PLAIN)
+                hotkey.to_win(combo)               # must be a key Windows can register
             except ValueError as e:
                 return out, f"{title}: {e}"
             if combo in seen:
@@ -256,13 +318,15 @@ class SettingsDialog(QDialog):
                              self.cfg["widget_visibility"])
         self.s_look = Segmented([("pet", "Pixel pet"), ("pill", "Classic bar")], self.cfg.get("widget_style", "pet"))
         v.addWidget(label("KEYBOARD SHORTCUTS", "section"))
-        v.addWidget(label("Click a box and press a new combination (e.g. Ctrl+Shift+H). Use the ✕ to remove one. "
-                          "Shortcuts work everywhere in Windows; they're paused while this window is open.",
+        v.addWidget(label("All VOX shortcuts are Ctrl+Alt + the first letter of what they do. Click a box and "
+                          "press a new combination to change one; ✕ removes it. They work everywhere in "
+                          "Windows and are paused while this window is open.",
                           "hint", wrap=True))
         self.sc_edits = {}
         rows = []
         for key, title, desc, _default in sc.ACTIONS:
-            w = ShortcutEdit(sc.get(self.cfg, key), clearable=key != "dictate")
+            w = ShortcutEdit(sc.get(self.cfg, key), clearable=key != "dictate",
+                             allow_plain=key in sc.ALLOW_PLAIN)
             issue = self.shortcut_issues.get(key)
             if issue:
                 desc = (desc + " " if desc else "") + (f"<span style='color:{theme.WARN}'>⚠ "
@@ -440,6 +504,57 @@ class SettingsDialog(QDialog):
         self.p_acc.setValue(random.choice(ACCESSORIES + [("none", "")])[0])
         self._pet_changed()
 
+    def _assist_page(self):
+        page, v = _page("Assist", "Summaries and reply ideas for things on your screen — without speaking.")
+        a = dict(DEFAULTS["assist"], **(self.cfg.get("assist") or {}))
+        k = lambda act: hotkey.display(sc.get(self.cfg, act)) or "no shortcut"  # noqa: E731
+        v.addWidget(label(
+            f"<b>{k('summarize')}</b> summarize · <b>{k('reply')}</b> reply ideas · <b>{k('snip')}</b> snip any area. "
+            "Select text first, or VOX reads the window you're in. Click a reply to paste it; "
+            "“Say your idea” lets you speak what you want to answer.", "hint", wrap=True))
+        self.a_rlang = Segmented(assist.REPLY_LANGS, a["reply_language"])
+        self.a_tone = Segmented(assist.TONES, a["reply_tone"])
+        self.a_rlen = Segmented(assist.REPLY_LENGTHS, a["reply_length"])
+        self.a_count = Segmented([("2", "2"), ("3", "3"), ("4", "4")], str(a["reply_count"]))
+        self.a_slen = Segmented(assist.SUMMARY_LENGTHS, a["summary_length"])
+        self.a_slang = Segmented(assist.SUMMARY_LANGS, a["summary_language"])
+        self.a_fallback = Segmented([("window", "Read the window"), ("snip", "Let me snip")], a["fallback"])
+        self.a_click = Segmented([("dictate", "Dictate"), ("summary", "Summarize"), ("reply", "Reply ideas")],
+                                 a["pet_click"])
+        self.a_smart = Toggle(bool(a["smart_copy"]))
+        self.a_min = Segmented([("150", "150"), ("280", "280"), ("600", "600"), ("1500", "1500")],
+                               str(a["smart_copy_min"]))
+        self.a_hist = Toggle(bool(a["save_history"]))
+        v.addWidget(label("REPLY IDEAS", "section"))
+        v.addWidget(group(
+            self._stacked_row("Reply language", "Same as message: Tanglish → Tanglish, Tamil → Tamil, "
+                              "English → English.", self.a_rlang),
+            setting_row("Tone", "You can also switch tone right in the bubble.", self.a_tone),
+            setting_row("Length", "", self.a_rlen),
+            setting_row("Suggestions", "How many options to show.", self.a_count)))
+        v.addWidget(label("SUMMARIES", "section"))
+        v.addWidget(group(
+            setting_row("Length", "", self.a_slen),
+            self._stacked_row("Summary language", "", self.a_slang)))
+        v.addWidget(label("BEHAVIOUR", "section"))
+        v.addWidget(group(
+            self._stacked_row("When nothing is selected", "Read the whole window you're in, or let you drag "
+                              "a box around the part you mean.", self.a_fallback),
+            self._stacked_row("Clicking the pet", "Keep it for dictation, or make a click summarize / "
+                              "suggest replies for your selection.", self.a_click),
+            setting_row("Smart copy", "When you copy a long text, the pet offers to summarize it or suggest "
+                        "replies. Off by default — VOX only looks at what you copy, and only while this is on.",
+                        self.a_smart),
+            self._stacked_row("Smart copy: minimum length", "Characters copied before the offer appears.",
+                              self.a_min),
+            setting_row("Save to history", "Keep summaries and replies in History.", self.a_hist)))
+        v.addWidget(label("Privacy: VOX never watches your screen or messages. It reads only what you select, "
+                          "snip or copy, at the moment you ask, and sends it to the AI service you chose "
+                          "(screenshots go to Gemini). Your clipboard is restored after reading a selection.",
+                          "hint", wrap=True))
+        v.addStretch(1)
+        return page
+
     def _writing(self):
         page, v = _page("Writing", "How VOX turns your speech into text.")
         self.s_mode = Segmented([(m, m.title()) for m in llm.MODES], self.cfg["mode"])
@@ -606,6 +721,7 @@ class SettingsDialog(QDialog):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(4)
         e = QLineEdit(os.environ.get(env, ""))
+        w.initial = e.text().strip()          # what was shown when Settings opened (see _save)
         e.setEchoMode(QLineEdit.Password)
         e.setFixedWidth(230)
         e.setPlaceholderText("Paste key")
@@ -691,6 +807,14 @@ class SettingsDialog(QDialog):
         combo = combos.pop("dictate")
         c = self.cfg
         c["shortcuts"] = combos
+        assist_cfg = dict(DEFAULTS["assist"])
+        assist_cfg.update(c.get("assist") or {})
+        c["assist"] = dict(assist_cfg, reply_language=self.a_rlang.value(),
+                           reply_tone=self.a_tone.value(), reply_length=self.a_rlen.value(),
+                           reply_count=int(self.a_count.value() or 3), summary_length=self.a_slen.value(),
+                           summary_language=self.a_slang.value(), fallback=self.a_fallback.value(),
+                           pet_click=self.a_click.value(), smart_copy=self.a_smart.isChecked(),
+                           smart_copy_min=int(self.a_min.value() or 280), save_history=self.a_hist.isChecked())
         c.update(hotkey=combo, auto_paste=self.t_paste.isChecked(), sound_effects=self.t_sound.isChecked(),
                  show_preview=self.t_preview.isChecked(), widget_visibility=self.vis.value(), widget_style=self.s_look.value(),
                  mode=self.s_mode.value(), output_language=self.s_out.value(), input_language=self.s_in.value(),
@@ -711,9 +835,16 @@ class SettingsDialog(QDialog):
         self.vocab.replacements = dict(self.fixes.item(i).data(Qt.UserRole) for i in range(self.fixes.count()))
         self.vocab.save()
 
+        # API keys: write ONLY the ones you actually edited in this window. An untouched box never
+        # overwrites the saved key (so a key can't be wiped just because the box looked empty).
         from ..config import save_env
-        save_env({"GROQ_API_KEY": self.k_groq.edit.text().strip(),
-                  "GEMINI_API_KEY": self.k_gem.edit.text().strip()})
+        changed = {}
+        for env, field in (("GROQ_API_KEY", self.k_groq), ("GEMINI_API_KEY", self.k_gem)):
+            now = field.edit.text().strip()
+            if now != field.initial:
+                changed[env] = now
+        if changed:
+            save_env(changed)
         try:
             if self.t_startup.isChecked() != winutil.startup_enabled():
                 winutil.set_startup(self.t_startup.isChecked())

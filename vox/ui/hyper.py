@@ -188,7 +188,7 @@ class Roamer(QObject):
     def _paused(self):
         p = self.pet
         return (not p.isVisible() or p.state != "idle" or p.hover is not None or p._menu_open
-                or p._press is not None)
+                or p._press is not None or getattr(p, "hold", False))
 
     # ---------- main loop ----------
     def _tick(self):

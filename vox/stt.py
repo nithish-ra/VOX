@@ -78,9 +78,12 @@ def _gemini(audio, cfg, vocab):
     return gemini_call(cfg, body)
 
 
-def gemini_call(cfg, body):
-    """Call Gemini, stepping through backup models when one is overloaded."""
+def gemini_call(cfg, body, timeout=(5, 25), max_models=None):
+    """Call Gemini, stepping through backup models when one is overloaded.
+    timeout / max_models are optional (assist uses them to fail over to Groq quickly); defaults = old behaviour."""
     models = [cfg["gemini_model"]] + [m for m in cfg.get("gemini_backup_models", []) if m != cfg["gemini_model"]]
+    if max_models:
+        models = models[:max_models]
     body = dict(body)
     body["generationConfig"] = dict(body.get("generationConfig", {}), thinkingConfig={"thinkingLevel": "low"})
     err = None
@@ -90,7 +93,7 @@ def gemini_call(cfg, body):
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": secret("GEMINI_API_KEY")},
                 json=body,
-                timeout=(5, 25),
+                timeout=timeout,
             )
         except requests.RequestException as e:  # timeout / network blip -> next model
             err = RuntimeError(f"Gemini {model}: {type(e).__name__}")

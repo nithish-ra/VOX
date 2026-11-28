@@ -70,6 +70,10 @@ _WIN_VK = {"<space>": 0x20, "<enter>": 0x0D, "<tab>": 0x09, "<esc>": 0x1B, "<bac
            "<insert>": 0x2D, "<delete>": 0x2E, "<home>": 0x24, "<end>": 0x23, "<page_up>": 0x21,
            "<page_down>": 0x22, "<left>": 0x25, "<up>": 0x26, "<right>": 0x27, "<down>": 0x28,
            "<caps_lock>": 0x14, "<pause>": 0x13}
+# punctuation keys by their physical position (US layout names), independent of the active keyboard layout
+OEM_VK = {",": 0xBC, ".": 0xBE, "/": 0xBF, ";": 0xBA, "'": 0xDE, "[": 0xDB, "]": 0xDD, "\\": 0xDC,
+          "-": 0xBD, "=": 0xBB, "`": 0xC0}
+VK_NAME = {**{v: k for k, v in OEM_VK.items()}, **{v: k for k, v in _WIN_VK.items()}}
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 
@@ -84,8 +88,10 @@ def to_win(combo: str):
             vk = _WIN_VK[part]
         elif re.fullmatch(r"<f(\d{1,2})>", part):
             vk = 0x6F + int(part[2:-1])
-        elif len(part) == 1:
-            vk = ord(part.upper()) if part.isalnum() else ctypes.windll.user32.VkKeyScanW(ord(part)) & 0xFF
+        elif len(part) == 1 and part.isascii() and part.isalnum():
+            vk = ord(part.upper())
+        elif part in OEM_VK:
+            vk = OEM_VK[part]
     if vk is None:
         raise ValueError(f"can't register {combo}")
     return mods, vk

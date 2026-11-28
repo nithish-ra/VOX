@@ -7,11 +7,13 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, QPoint, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QGuiApplication
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .. import hotkey, pipeline, sounds, stt, winutil
+from .. import assist as assist_mod
+from ..config import DEFAULTS as _CFG_DEFAULTS
 from .. import shortcuts as sc
 from ..config import Config
 from ..llm import MODES
@@ -26,7 +28,10 @@ from .pet import ACCESSORIES, COLORS, SHAPES, SIZE_PX, SIZES, Pet, color_name, s
 from .studio import CharacterStudio
 from .pill import Pill
 from .settings import SettingsDialog
+from . import capture
+from .bubble import SOURCE_TEXT, AssistBubble
 from .placement import place_beside
+from .snip import SnipOverlay
 from .widgets import keep_open, make_menu
 
 log = logging.getLogger("vox")
@@ -48,6 +53,8 @@ class Bridge(QObject):
     failed = Signal(str)
     rewritten = Signal(object)
     rewrite_failed = Signal(str)
+    assist_done = Signal(object, int)
+    assist_failed = Signal(str, int)
 
 
 def friendly(err: str) -> str:
@@ -65,6 +72,10 @@ def friendly(err: str) -> str:
     if "input" in e and ("device" in e or "stream" in e):
         return "Microphone not available"
     return err[:120]
+
+
+def assist_mod_defaults():
+    return dict(_CFG_DEFAULTS["assist"])
 
 
 def _is_own(hwnd):
@@ -108,6 +119,20 @@ class Controller(QObject):
         self._keys_paused = False     # while Settings is open (so you can record new combos)
         self.shortcuts = hotkey.GlobalShortcuts()
         self.shortcuts.triggered.connect(self._shortcut)
+        # assist modes (summary / reply ideas) — only ever run on your action
+        self.bubble = AssistBubble()
+        self.snip = None
+        self._assist_seq = 0
+        self._assist_pending = False
+        self._assist_src = None
+        self._assist_tone = None
+        self._intent_ctx = None          # "say your idea": the next dictation becomes the reply's intent
+        self._offer_text = ""
+        self._reading_sel = False
+        self.assist_target = None
+        self._last_fg = None             # last non-VOX window (so menu / tray actions know where you were)
+        self.fg_watch = QTimer(self, interval=400, timeout=self._track_fg)
+        self.fg_watch.start()
 
         self._wire()
         self._tray()
@@ -135,13 +160,25 @@ class Controller(QObject):
         c.insertRequested.connect(self._insert)
         c.copyRequested.connect(lambda t: (QGuiApplication.clipboard().setText(t), c.flash("Copied ✓")))
         c.settingsRequested.connect(lambda: (c.hide(), self.open_settings("Engines & keys")))
+        b.assist_done.connect(self._assist_done)
+        b.assist_failed.connect(self._assist_failed)
+        bb = self.bubble
+        bb.pasteRequested.connect(self._paste_reply)
+        bb.copyRequested.connect(lambda t: (QGuiApplication.clipboard().setText(t), bb.flash("Copied ✓")))
+        bb.switchRequested.connect(lambda k: self._assist_again(k))
+        bb.toneRequested.connect(lambda t: self._assist_again("reply", tone=t))
+        bb.moreRequested.connect(lambda: self._assist_again("reply", tone=self._assist_tone))
+        bb.sayIdeaRequested.connect(self._say_idea)
+        bb.offerChosen.connect(lambda k: self._assist_go(k, text=self._offer_text, source="copied"))
+        bb.closed.connect(self._bubble_closed)
+        QGuiApplication.clipboard().dataChanged.connect(self._clip_changed)
 
     def _make_widget(self):
         """Create the floating widget (pixel pet or classic pill); safe to call again to switch style."""
         old = self.pill
         p = Pet() if self.cfg.get("widget_style", "pet") == "pet" else Pill()
         p.level_fn = lambda: self.rec.level
-        p.micClicked.connect(self.toggle)
+        p.micClicked.connect(self._pet_clicked)
         p.cancelClicked.connect(self.cancel)
         p.bodyClicked.connect(self.show_card)
         p.menuRequested.connect(lambda pt: self._menu().exec(pt))
@@ -210,6 +247,258 @@ class Controller(QObject):
             log.exception("hotkey")
             self._show("error", "Hotkey problem", f"{e} — change it in Settings", 8000)
 
+    # ---------- assist: summary / reply ideas (only on your action — nothing runs in the background) ----------
+    def _track_fg(self):
+        fg = winutil.foreground()
+        if fg and not _is_own(fg) and capture.window_class(fg) not in (
+                "Shell_TrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"):
+            self._last_fg = fg
+
+    def _pet_clicked(self):
+        mode = (self.cfg.get("assist") or {}).get("pet_click", "dictate")
+        if mode == "dictate" or self.rec.recording or self.busy:
+            self.toggle()
+        else:
+            self.assist(mode)
+
+    def _click_menu(self, parent):
+        sub = make_menu(parent, "Clicking the pet")
+        grp = QActionGroup(sub)
+        cur = (self.cfg.get("assist") or {}).get("pet_click", "dictate")
+        for val, text in (("dictate", "Starts dictation"), ("summary", "Summarizes selection"),
+                          ("reply", "Suggests replies")):
+            act = QAction(text, sub, checkable=True, checked=cur == val)
+            act.triggered.connect(lambda _=False, v=val: self._set_assist("pet_click", v))
+            keep_open(act)
+            grp.addAction(act)
+            sub.addAction(act)
+        return sub
+
+    def _set_assist(self, key, val):
+        a = dict(assist_mod_defaults(), **(self.cfg.get("assist") or {}))
+        a[key] = val
+        self.cfg.set("assist", a)
+
+    def assist(self, kind, source=None):
+        """Summary / reply ideas for what you selected; nothing selected -> the window (or a snip)."""
+        if self.busy or self.rec.recording or self._assist_pending or self.snip is not None:
+            return
+        fg = winutil.foreground()
+        if fg and _is_own(fg) and self._last_fg:      # invoked from a VOX menu/tray: go back to your app
+            winutil.focus(self._last_fg)
+            fg = winutil.foreground()
+        own = not fg or _is_own(fg)
+        if not own:
+            self.assist_target = fg
+        text = None
+        if not own:
+            self._reading_sel = True
+            try:
+                text = capture.read_selection()
+            finally:
+                QTimer.singleShot(600, lambda: setattr(self, "_reading_sel", False))
+        if text:
+            self._assist_go(kind, text=text, source="selection")
+            return
+        if own or (self.cfg.get("assist") or {}).get("fallback", "window") == "snip":
+            self.start_snip(kind)
+            return
+        img = capture.grab_window(fg, hide=[self.pill, self.bubble, self.card])
+        if img is None:
+            self.start_snip(kind)
+            return
+        self._assist_go(kind, image=capture.to_png(img), source="window")
+
+    def start_snip(self, kind):
+        if self.busy or self.rec.recording or self._assist_pending or self.snip is not None:
+            return
+        fg = winutil.foreground()
+        if fg and not _is_own(fg):
+            self.assist_target = fg
+        elif self._last_fg:
+            self.assist_target = self._last_fg
+        shown = [w for w in (self.pill, self.bubble, self.card) if w.isVisible()]
+        for w in shown:
+            w.hide()
+        QApplication.processEvents()
+        time.sleep(0.12)                                  # let Windows repaint under VOX before freezing
+
+        def finish():
+            self.snip = None
+            for w in shown:
+                if w is self.pill:
+                    self._apply_visibility()
+                elif w is not self.bubble:
+                    w.show()
+
+        self.snip = SnipOverlay(kind)
+        self.snip.captured.connect(
+            lambda img, k: (finish(), self._assist_go(k, image=capture.to_png(img), source="snip")))
+        self.snip.cancelled.connect(finish)
+        self.snip.start()
+
+    def _assist_go(self, kind, text=None, image=None, source="selection", intent=None, tone=None):
+        self._assist_seq += 1
+        seq = self._assist_seq
+        self._assist_src = {"text": text, "image": image, "source": source}
+        self._assist_pending = True
+        self._assist_tone = tone
+        if isinstance(self.pill, Pet):
+            self.pill.reading = True
+            self.pill.hold = True
+        what = "Reading" if kind == "summary" else "Thinking of replies"
+        self.revert.stop()
+        self.pill.set_state("busy", what, SOURCE_TEXT.get(source, ""))
+        self._reveal()
+        if self.bubble.isVisible():
+            self.bubble.show_busy(f"{what}…")
+        elif self.user_hidden:
+            self.bubble.show_loading(kind, source, self._bubble_anchor())
+        self._arm_cancel(True)
+        cfg = dict(self.cfg)
+        cfg["assist"] = dict(assist_mod_defaults(), **(self.cfg.get("assist") or {}))
+
+        def work():
+            try:
+                self.b.assist_done.emit(assist_mod.run(kind, cfg, text=text, image=image, source=source,
+                                                       intent=intent, tone=tone), seq)
+            except Exception as e:
+                log.exception("assist failed")
+                self.b.assist_failed.emit(str(e), seq)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _assist_again(self, kind, tone=None):
+        if self._assist_src and not self._assist_pending:
+            self._assist_go(kind, tone=tone, **self._assist_src)
+
+    def _bubble_anchor(self):
+        if self.pill.isVisible():
+            if isinstance(self.pill, Pet):
+                return self.pill.pet_rect().translated(QPointF(self.pill.pos())).toAlignedRect()
+            return self.pill.visual_rect()
+        c = QCursor.pos()
+        return QRect(c.x() - 2, c.y() - 2, 4, 4)
+
+    def _assist_done(self, res, seq):
+        if seq != self._assist_seq:
+            return                                        # cancelled / superseded
+        self._assist_pending = False
+        self.busy = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+            self.pill.set_state("hi")                     # silent cheer next to the comic bubble
+            self.revert.start(1800)
+            self.bubble.accent = QColor(self.pill.pal["body"]) if not self.pill.skin else QColor(theme.ACCENT)
+        else:
+            self._show("done", "Ready", "", 1500)
+        sounds.play("done", self.cfg["sound_effects"])
+        self.bubble.show_result(res, self._bubble_anchor(), tone=self._assist_tone)
+        self._arm_cancel(True)
+
+    def _assist_failed(self, msg, seq):
+        if seq != self._assist_seq:
+            return
+        self._assist_pending = False
+        self.busy = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+            self.pill.hold = self.bubble.isVisible()
+        sounds.play("error", self.cfg["sound_effects"])
+        if self.bubble.isVisible() or self.user_hidden:
+            self.bubble.show_error(friendly(msg), self._bubble_anchor())
+        else:
+            self._show("error", "Couldn't read that", friendly(msg), 7000)
+        self._arm_cancel(False)
+
+    def _assist_cancel(self):
+        self._assist_seq += 1
+        self._assist_pending = False
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+            self.pill.hold = False
+        self.bubble.dismiss()
+        self._show("warn", "Cancelled", "", 1200)
+        self._arm_cancel(False)
+
+    def _bubble_closed(self):
+        if self._assist_pending:
+            self._assist_seq += 1
+            self._assist_pending = False
+            self.busy = False
+        if self._intent_ctx is not None and self.rec.recording:
+            self.cancel()
+        self._intent_ctx = None
+        if isinstance(self.pill, Pet):
+            self.pill.reading = False
+            self.pill.hold = False
+        if self.pill.state == "busy" and not self.busy:
+            self._revert_idle()
+        self._arm_cancel(False)
+
+    def _paste_reply(self, text):
+        self.bubble.dismiss()
+        QGuiApplication.clipboard().setText(text)
+        target = self.assist_target or self._last_fg
+        if target:
+            winutil.focus(target)
+        winutil.paste()
+        sounds.play("done", self.cfg["sound_effects"])
+        self._show("done", "Reply pasted", text, 2500)
+
+    def _say_idea(self):
+        """Tap the talk key (or click the pet) again to finish: what you said becomes the reply's intent."""
+        if not self._assist_src or self.rec.recording or self.busy:
+            return
+        self._intent_ctx = dict(self._assist_src)
+        self.bubble.show_listening()
+        self.start()
+
+    def _reply_from_voice(self, audio):
+        ctx, self._intent_ctx = self._intent_ctx, None
+        sounds.play("stop", self.cfg["sound_effects"])
+        self.busy = True
+        self.bubble.show_busy("Writing your reply…")
+        self._assist_seq += 1
+        seq = self._assist_seq
+        self._assist_pending = True
+        self.pill.set_state("busy", "Writing your reply", "")
+        cfg = dict(self.cfg)
+        cfg["assist"] = dict(assist_mod_defaults(), **(self.cfg.get("assist") or {}))
+        tone = self._assist_tone
+
+        def work():
+            try:
+                c = dict(cfg, stt_engine=stt.pick(cfg))
+                said, _ = pipeline._with_fallback(lambda cc: stt.transcribe(audio, cc, self.vocab), c, "stt_engine")
+                if not (said or "").strip():
+                    raise RuntimeError("Didn't catch that — try again a little closer to the mic")
+                self.b.assist_done.emit(assist_mod.run("reply", cfg, text=ctx["text"], image=ctx["image"],
+                                                       source=ctx["source"], intent=said.strip(), tone=tone), seq)
+            except Exception as e:
+                log.exception("reply from voice failed")
+                self.b.assist_failed.emit(str(e), seq)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _clip_changed(self):
+        """Smart copy (off by default): offer help after YOU copy a long text. Never reads anything else."""
+        a = self.cfg.get("assist") or {}
+        if not a.get("smart_copy") or self._reading_sel:
+            return
+        if self.busy or self.rec.recording or self._assist_pending or self.snip is not None:
+            return
+        owner = ctypes.windll.user32.GetClipboardOwner()
+        if owner and _is_own(owner):
+            return                                        # VOX itself put it there
+        text = (QGuiApplication.clipboard().text() or "").strip()
+        if len(text) < int(a.get("smart_copy_min", 280)):
+            return
+        fg = winutil.foreground()
+        if fg and not _is_own(fg):
+            self.assist_target = fg
+        self._offer_text = text
+        self.bubble.show_offer(len(text), self._bubble_anchor())
+        self._arm_cancel(True)
+
     # ---------- keyboard shortcuts ----------
     def sc_text(self, action):
         return hotkey.display(sc.get(self.cfg, action))
@@ -222,13 +511,17 @@ class Controller(QObject):
             if action != "cancel":
                 self.shortcuts.set(action, sc.get(self.cfg, action))
         bad = [f"{hotkey.display(c)} ({sc.LABEL[a]})" for a, c in self.shortcuts.failed.items()]
+        if not hasattr(self, "_warned"):
+            self._warned = set()
         if bad and announce:
+            self._warned.update(bad)
             log.warning("shortcuts in use by other apps: %s", bad)
             QTimer.singleShot(4500, lambda: self._show(
                 "warn", "Shortcut taken by another app", ", ".join(bad) + " — change it in Settings", 7000))
         return bad
 
     def _arm_cancel(self, on):
+        on = on or self.bubble.isVisible() or self._assist_pending
         if on and not self._keys_paused:
             self.shortcuts.set("cancel", sc.get(self.cfg, "cancel"))
         else:
@@ -238,12 +531,20 @@ class Controller(QObject):
         if self._keys_paused:
             return
         if action == "cancel":
-            if self.rec.recording:
+            if self.bubble.isVisible() and not self.rec.recording:
+                self.bubble.dismiss()
+            elif self._assist_pending and not self.busy:
+                self._assist_cancel()
+            elif self.rec.recording:
                 self.cancel()
             elif self.busy:
                 self._discard = True
                 self._arm_cancel(False)
                 self._show("warn", "Cancelled", "", 1500)
+        elif action in ("summarize", "reply"):
+            self.assist("summary" if action == "summarize" else "reply")
+        elif action == "snip":
+            self.start_snip(None)
         elif action == "toggle_widget":
             self.toggle_hidden()
         elif action == "quit":
@@ -459,6 +760,15 @@ class Controller(QObject):
         a = m.addAction(("Stop dictation" if rec else "Start dictation") + f"\t{hotkey.display(self.cfg['hotkey'])}")
         a.triggered.connect(self.toggle)
         a.setEnabled(not self.busy)
+        hint = lambda a: f"	{self.sc_text(a)}" if self.sc_text(a) else ""  # noqa: E731
+        idle = not self.busy and not self.rec.recording
+        m.addAction("Summarize selection" + hint("summarize"),
+                    lambda: QTimer.singleShot(120, lambda: self.assist("summary"))).setEnabled(idle)
+        m.addAction("Reply ideas" + hint("reply"),
+                    lambda: QTimer.singleShot(120, lambda: self.assist("reply"))).setEnabled(idle)
+        m.addAction("Snip & read…" + hint("snip"),
+                    lambda: QTimer.singleShot(120, lambda: self.start_snip(None))).setEnabled(idle)
+        m.addMenu(self._click_menu(m))
         m.addSeparator()
         for key, title, opts in (("mode", "Writing style", [(x, x.title()) for x in MODES]),
                                  ("output_language", "Output language", LANGS),
@@ -596,9 +906,15 @@ class Controller(QObject):
         audio = self.rec.stop()
         self.tray.setIcon(icons.app_icon())
         if stt.duration(audio) < 0.4:
+            if self._intent_ctx is not None:
+                self._intent_ctx = None
+                self.bubble.show_busy("")
             self._arm_cancel(False)
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("warn", "Too short", "Tap to start, tap again to finish — or hold while speaking", 2500)
+            return
+        if self._intent_ctx is not None:          # "say your idea" for a reply — not a normal dictation
+            self._reply_from_voice(audio)
             return
         sounds.play("stop", self.cfg["sound_effects"])
         self.busy = True
@@ -611,6 +927,9 @@ class Controller(QObject):
         if self.rec.recording:
             self.max_timer.stop()
             self.rec.stop()
+            if self._intent_ctx is not None:
+                self._intent_ctx = None
+                self.bubble.show_busy("")
             self._arm_cancel(False)
             self.tray.setIcon(icons.app_icon())
             sounds.play("cancel", self.cfg["sound_effects"])
@@ -758,7 +1077,7 @@ class Controller(QObject):
     def _own_windows(self):
         """Rects of open VOX windows the roaming pet must keep clear of."""
         out = []
-        for w in (self.settings_dlg, self.history_dlg, self.studio_dlg, self.card):
+        for w in (self.settings_dlg, self.history_dlg, self.studio_dlg, self.card, self.bubble):
             if w is not None and w.isVisible():
                 out.append(w.frameGeometry())
         return out
@@ -766,8 +1085,10 @@ class Controller(QObject):
     def _resume_keys(self, *_):
         self._keys_paused = False
         bad = self._register_shortcuts()
-        if bad:
-            self._show("warn", "Shortcut taken by another app", ", ".join(bad) + " — change it in Settings", 7000)
+        new = [b for b in bad if b not in self._warned]   # tell you once per conflict, not every time
+        if new:
+            self._show("warn", "Shortcut taken by another app", ", ".join(new) + " — change it in Settings", 7000)
+        self._warned.update(bad)
 
     def _settings_saved(self):
         self._start_hotkey()
@@ -790,6 +1111,7 @@ class Controller(QObject):
 
     def quit(self):
         self.shortcuts.clear_all()
+        self.bubble.hide()
         if self.rec.recording:
             self.rec.stop()
         if self.listener:
