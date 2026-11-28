@@ -1,0 +1,55 @@
+{
+  "name": "LOKI",
+  "version": 1,
+  "mirror_when_left": true,
+  "states": {
+    "idle": {
+      "frames": [
+        "idle_8042091_0.png"
+      ],
+      "fps": 8
+    },
+    "listening": {
+      "frames": [
+        "listening_8197374_0.png"
+      ],
+      "fps": 8
+    },
+    "thinking": {
+      "frames": [
+        "thinking_8431760_0.png"
+      ],
+      "fps": 8
+    },
+    "talking": {
+      "frames": [
+        "talking_8511470_0.png"
+      ],
+      "fps": 8
+    },
+    "error": {
+      "frames": [
+        "error_8822995_0.png"
+      ],
+      "fps": 8
+    },
+    "teleporting": {
+      "frames": [
+        "teleporting_3716276_0.png"
+      ],
+      "fps": 8
+    },
+    "dancing": {
+      "frames": [
+        "dancing_4335734_0.png"
+      ],
+      "fps": 8
+    },
+    "happy": {
+      "frames": [
+        "happy_4965076_0.png"
+      ],
+      "fps": 8
+    }
+  }
+}

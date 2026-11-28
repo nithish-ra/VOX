@@ -59,6 +59,24 @@ def _clone(md: QMimeData):
     return out
 
 
+def _empty_selection_copy(md):
+    """Code editors copy the WHOLE CURRENT LINE when nothing is selected — that isn't a selection.
+    VS Code marks it in its own clipboard format; Visual Studio adds a 'MSDEVLineSelect' format."""
+    if md is None:
+        return False
+    for f in md.formats():
+        if "MSDEVLineSelect" in f or "VisualStudioEditorOperationsLineCutCopyClipboardTag" in f:
+            return True
+        if "vscode-editor-data" in f:
+            try:
+                raw = bytes(md.data(f)).decode("utf-8", "ignore").replace("\x00", "")
+                if '"isFromEmptySelection":true' in raw.replace(" ", ""):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 def read_selection(timeout=0.7):
     """Return the selected text in the foreground app (or None). The user's clipboard is always restored."""
     fg = user32.GetForegroundWindow()
@@ -79,7 +97,8 @@ def read_selection(timeout=0.7):
             _pump(0.02)
             if user32.GetClipboardSequenceNumber() != seq0:
                 _pump(0.05)                      # let the app finish writing all formats
-                text = cb.text()
+                if not _empty_selection_copy(cb.mimeData()):
+                    text = cb.text()
                 break
     finally:
         if user32.GetClipboardSequenceNumber() != seq0:

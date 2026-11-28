@@ -147,7 +147,7 @@ class AssistBubble(QWidget):
         meta = SOURCE_TEXT.get(res.source, "")
         if res.kind == "summary":
             self.title.setText(res.title or "Summary")
-            self.meta.setText(f"Summary {meta} · {res.seconds:.1f}s")
+            self.meta.setText(f"Summary {meta} · {res.seconds:.1f}s" + (f" · {res.note}" if res.note else ""))
             txt = QLabel(_html(res.summary))
             txt.setWordWrap(True)
             txt.setTextFormat(Qt.RichText)
@@ -168,7 +168,8 @@ class AssistBubble(QWidget):
                        button("Reply ideas", "primary", lambda: self.switchRequested.emit("reply")))
         else:
             self.title.setText("Reply ideas")
-            self.meta.setText((res.context + " · " if res.context else "") + "click one to paste it")
+            self.meta.setText((res.context + " · " if res.context else "") + "click one to paste it"
+                              + (f" · {res.note}" if res.note else ""))
             for i, r in enumerate(res.replies, 1):
                 card = ReplyCard(r, i)
                 card.clicked.connect(self.pasteRequested.emit)

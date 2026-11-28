@@ -18,6 +18,7 @@ from PySide6.QtGui import QImage
 from ..config import ROOT
 
 CHAR_DIR = ROOT / "characters"
+EXAMPLES_DIR = ROOT / "examples" / "characters"   # ship-with-VOX examples (read-only; "Add example" copies them)
 MAX_SIDE = 512          # imported images are scaled down to this (keeps memory and disk small)
 DEFAULT_FPS = 8
 
@@ -231,6 +232,33 @@ def get(cid):
 
 def forget(cid):
     _cache.pop(cid, None)
+
+
+# ---------- bundled examples ----------
+def list_examples():
+    """(folder name, display name) of the example characters that ship with VOX."""
+    out = []
+    if EXAMPLES_DIR.exists():
+        for f in sorted(EXAMPLES_DIR.iterdir()):
+            meta = f / "character.json"
+            if meta.exists():
+                try:
+                    out.append((f.name, json.loads(meta.read_text(encoding="utf-8-sig")).get("name") or f.name))
+                except (OSError, json.JSONDecodeError):
+                    continue
+    return out
+
+
+def add_example(folder_name):
+    """Copy an example into your own characters (so you can edit it freely). Returns the new Character."""
+    src = EXAMPLES_DIR / folder_name
+    name = json.loads((src / "character.json").read_text(encoding="utf-8-sig")).get("name") or folder_name
+    CHAR_DIR.mkdir(exist_ok=True)
+    dest = CHAR_DIR / _slug(name)
+    shutil.copytree(src, dest)
+    c = Character.load(dest)
+    _cache[c.id] = c
+    return c
 
 
 # ---------- image helpers ----------

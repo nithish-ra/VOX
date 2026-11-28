@@ -47,6 +47,7 @@ class AssistResult:
     seconds: float = 0.0
     source_text: str = ""                      # for selections (kept so "Reply ideas" can reuse it)
     has_image: bool = False
+    note: str = ""                             # e.g. read with Windows text recognition
 
 
 def _lang_line(choice, what):
@@ -162,18 +163,37 @@ def run(kind, cfg, text=None, image=None, source="selection", intent=None, tone=
     t0 = time.time()
     if text and len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n[...trimmed]"
-    if image and not os.environ.get("GEMINI_API_KEY"):
-        raise RuntimeError("Reading the screen needs a Gemini key — add GEMINI_API_KEY in Settings → Engines & keys")
     system = summary_system(cfg) if kind == "summary" else reply_system(cfg, intent, tone)
-    engine = _engine(cfg, bool(image))
-    try:
-        raw = _call(cfg, system, text, image, engine)
-    except Exception as e:
-        other = "groq" if engine == "gemini" else "gemini"
-        if image or not cfg.get("auto_fallback", True) or not os.environ.get(f"{other.upper()}_API_KEY"):
-            raise
-        log.warning("assist %s failed (%s); trying %s", engine, e, other)
-        raw = _call(cfg, system, text, image, other)
+    note = ""
+    raw = None
+    if image:
+        # Screenshots: Gemini reads the image. If Gemini is unreachable (or there's no Gemini key), Windows'
+        # built-in text recognition reads it on this PC and the text is summarized instead.
+        err = None
+        if os.environ.get("GEMINI_API_KEY"):
+            try:
+                raw = _call(cfg, system, None, image, "gemini")
+            except Exception as e:
+                err = e
+                log.warning("assist: Gemini couldn't read the screenshot (%s); using Windows text recognition", e)
+        if raw is None:
+            from . import ocr
+            found = ocr.read_text(image)
+            if len(found) < 20:
+                if err:
+                    raise err
+                raise RuntimeError("Couldn't read any text there — add a Gemini key for images without text")
+            text, image, note = found[:MAX_CHARS], None, "read with Windows text recognition"
+    if raw is None:
+        engine = _engine(cfg, False)
+        try:
+            raw = _call(cfg, system, text, None, engine)
+        except Exception as e:
+            other = "groq" if engine == "gemini" else "gemini"
+            if not cfg.get("auto_fallback", True) or not os.environ.get(f"{other.upper()}_API_KEY"):
+                raise
+            log.warning("assist %s failed (%s); trying %s", engine, e, other)
+            raw = _call(cfg, system, text, None, other)
     data = _parse(raw)
     replies = [str(r).strip() for r in (data.get("replies") or []) if str(r).strip()]
     res = AssistResult(
@@ -181,7 +201,7 @@ def run(kind, cfg, text=None, image=None, source="selection", intent=None, tone=
         summary=str(data.get("summary") or "").strip(), actions=[str(a) for a in data.get("actions") or [] if a],
         replies=replies[: int(cfg.get("assist", {}).get("reply_count", 3)) + 1], language=str(data.get("language", "")),
         context=str(data.get("context") or ""), seconds=time.time() - t0, source_text=text or "",
-        has_image=bool(image))
+        has_image=bool(image), note=note)
     if kind == "summary" and not res.summary:
         raise RuntimeError("Couldn't make a summary from that")
     if kind == "reply" and not res.replies:

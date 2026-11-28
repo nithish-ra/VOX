@@ -226,6 +226,9 @@ class CharacterStudio(QDialog):
         b.addWidget(button("Copy", None, self._dup))
         b.addWidget(button("Delete", "danger", self._delete))
         sv.addLayout(b)
+        self.example_btn = button("Add an example character…", "ghost", self._example_menu)
+        self.example_btn.setVisible(bool(skins.list_examples()))
+        sv.addWidget(self.example_btn)
         root.addWidget(side)
 
         right = QVBoxLayout()
@@ -328,6 +331,9 @@ class CharacterStudio(QDialog):
         nb = button("New character", "primary", self._new)
         nb.setFixedWidth(180)
         ev.addWidget(nb, 0, Qt.AlignHCenter)
+        if skins.list_examples():
+            eb = button("…or start from an example", "ghost", self._example_menu)
+            ev.addWidget(eb, 0, Qt.AlignHCenter)
         ev.addSpacing(14)
         tips = label(GUIDE_HTML, "muted", wrap=True)
         tips.setTextFormat(Qt.RichText)
@@ -414,6 +420,18 @@ class CharacterStudio(QDialog):
             self.reload(select=c.id)
             self.foot.setText("Created. Add images to Idle first — every other state can fall back to it.")
             self.changed.emit()
+
+    def _example_menu(self):
+        m = QMenu(self)
+        for folder, name in skins.list_examples():
+            m.addAction(name, lambda f=folder: self._add_example(f))
+        m.exec(self.cursor().pos())
+
+    def _add_example(self, folder):
+        c = skins.add_example(folder)
+        self.reload(select=c.id)
+        self.foot.setText(f"Added “{c.name}” — it's yours to edit. Click Use as my pet to try it.")
+        self.changed.emit()
 
     def _dup(self):
         if not self.ch:

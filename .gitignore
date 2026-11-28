@@ -12,7 +12,7 @@ vocab.json
 history.jsonl
 vox.log
 last_recording.wav
-characters/
+/characters/
 
 # Local tools & notes
 .claude/
