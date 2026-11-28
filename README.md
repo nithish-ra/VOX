@@ -25,6 +25,7 @@ Gemini is the backup for both steps; if one provider fails or hits its free limi
   | E | Summarize the selection (or the window) | **E**xplain |
   | R | Reply ideas for the selection (or the window) | **R**eply |
   | A | Snip an area, then Summarize or Reply ideas | **A**rea |
+  | C | Change the selected text by voice — press, say *"make it shorter"* / *"translate to English"* / *"Tanglish la maathu"*, press again; Ctrl+Z undoes | **C**hange |
   | H | Hide / show VOX | **H**ide |
   | Q | Quit VOX | **Q**uit |
   | O | Open last result | **O**pen |

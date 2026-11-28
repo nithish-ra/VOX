@@ -28,6 +28,17 @@ def focus(hwnd):
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow(hwnd)
+        if user32.GetForegroundWindow() != hwnd:
+            # Windows sometimes refuses to switch the foreground window. Standard workaround: briefly share
+            # input with the current foreground thread, then ask again (no keystrokes are sent).
+            cur = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+            me = ctypes.windll.kernel32.GetCurrentThreadId()
+            if cur and cur != me and user32.AttachThreadInput(me, cur, True):
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                finally:
+                    user32.AttachThreadInput(me, cur, False)
         time.sleep(0.12)
 
 

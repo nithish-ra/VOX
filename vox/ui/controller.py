@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .. import hotkey, pipeline, sounds, stt, winutil
 from .. import assist as assist_mod
+from .. import edit as edit_mod
 from ..config import DEFAULTS as _CFG_DEFAULTS
 from .. import shortcuts as sc
 from ..config import Config
@@ -55,6 +56,8 @@ class Bridge(QObject):
     rewrite_failed = Signal(str)
     assist_done = Signal(object, int)
     assist_failed = Signal(str, int)
+    edit_done = Signal(object, int)
+    edit_failed = Signal(str, int)
 
 
 def friendly(err: str) -> str:
@@ -127,6 +130,8 @@ class Controller(QObject):
         self._assist_src = None
         self._assist_tone = None
         self._intent_ctx = None          # "say your idea": the next dictation becomes the reply's intent
+        self._edit_ctx = None            # change-by-voice: the next recording is the instruction
+        self._edit_last = None
         self._offer_text = ""
         self._reading_sel = False
         self.assist_target = None
@@ -162,6 +167,8 @@ class Controller(QObject):
         c.settingsRequested.connect(lambda: (c.hide(), self.open_settings("Engines & keys")))
         b.assist_done.connect(self._assist_done)
         b.assist_failed.connect(self._assist_failed)
+        b.edit_done.connect(self._edit_done)
+        b.edit_failed.connect(self._edit_failed)
         bb = self.bubble
         bb.pasteRequested.connect(self._paste_reply)
         bb.copyRequested.connect(lambda t: (QGuiApplication.clipboard().setText(t), bb.flash("Copied ✓")))
@@ -171,6 +178,7 @@ class Controller(QObject):
         bb.sayIdeaRequested.connect(self._say_idea)
         bb.offerChosen.connect(lambda k: self._assist_go(k, text=self._offer_text, source="copied"))
         bb.closed.connect(self._bubble_closed)
+        bb.replaceRequested.connect(self._edit_replace)
         QGuiApplication.clipboard().dataChanged.connect(self._clip_changed)
 
     def _make_widget(self):
@@ -374,7 +382,7 @@ class Controller(QObject):
     def _bubble_anchor(self):
         if self.pill.isVisible():
             if isinstance(self.pill, Pet):
-                return self.pill.pet_rect().translated(QPointF(self.pill.pos())).toAlignedRect()
+                return self.pill.halo_rect()          # keep the pet's thinking dots / sparkles visible
             return self.pill.visual_rect()
         c = QCursor.pos()
         return QRect(c.x() - 2, c.y() - 2, 4, 4)
@@ -425,8 +433,9 @@ class Controller(QObject):
             self._assist_seq += 1
             self._assist_pending = False
             self.busy = False
-        if self._intent_ctx is not None and self.rec.recording:
+        if (self._intent_ctx is not None or self._edit_ctx is not None) and self.rec.recording:
             self.cancel()
+        self._edit_ctx = None
         self._intent_ctx = None
         if isinstance(self.pill, Pet):
             self.pill.reading = False
@@ -499,6 +508,114 @@ class Controller(QObject):
         self.bubble.show_offer(len(text), self._bubble_anchor())
         self._arm_cancel(True)
 
+    # ---------- change selection by voice (Ctrl+Alt+C) ----------
+    def edit_by_voice(self):
+        """Select text -> press -> say what to change -> press again: the selection is rewritten in place."""
+        if self._edit_ctx is not None and self.rec.recording:
+            self.stop()                                    # second press finishes
+            return
+        if self.busy or self.rec.recording or self._assist_pending or self.snip is not None:
+            return
+        fg = winutil.foreground()
+        if fg and _is_own(fg) and self._last_fg:
+            winutil.focus(self._last_fg)
+            fg = winutil.foreground()
+        sel = None
+        if fg and not _is_own(fg):
+            self._reading_sel = True
+            try:
+                sel = capture.read_selection()
+            finally:
+                QTimer.singleShot(600, lambda: setattr(self, "_reading_sel", False))
+        if not sel:
+            self._show("warn", "Select some text first",
+                       f"Then press {self.sc_text('edit')} and say what to change", 3500)
+            return
+        self.assist_target = fg
+        self._edit_ctx = {"text": sel, "target": fg}
+        self.start()
+        if not self.rec.recording:
+            self._edit_ctx = None
+            return
+        self.bubble.show_note(
+            "Say what to change",
+            "e.g. “make it shorter”, “more formal”, “translate to English”, “fix grammar”, “Tanglish la maathu”",
+            self._bubble_anchor(),
+            extra=f"{len(sel):,} characters selected · press {self.sc_text('edit')} again when done · Esc cancels")
+        self._arm_cancel(True)
+
+    def _edit_from_voice(self, audio):
+        ctx, self._edit_ctx = self._edit_ctx, None
+        sounds.play("stop", self.cfg["sound_effects"])
+        self.busy = True
+        self._assist_seq += 1
+        seq = self._assist_seq
+        self._assist_pending = True
+        if isinstance(self.pill, Pet):
+            self.pill.hold = True
+        # the comic bubble shows the status, so the pet just thinks (no duplicate text bubble beside it)
+        self.pill.set_state("busy", "" if isinstance(self.pill, Pet) else "Changing your text", "")
+        self.bubble.show_note("Changing your text…", "One moment — Esc to cancel.", self._bubble_anchor())
+        cfg = dict(self.cfg)
+
+        def work():
+            try:
+                c = dict(cfg, stt_engine=stt.pick(cfg))
+                said, _ = pipeline._with_fallback(lambda cc: stt.transcribe(audio, cc, self.vocab), c, "stt_engine")
+                said = (said or "").strip()
+                if not said:
+                    raise RuntimeError("Didn't catch what to change — try again a little closer to the mic")
+                new, secs = edit_mod.run(ctx["text"], said, cfg)
+                self.b.edit_done.emit({"text": new, "instr": said, "secs": secs, "orig": ctx["text"],
+                                       "target": ctx["target"]}, seq)
+            except Exception as e:
+                log.exception("change by voice failed")
+                self.b.edit_failed.emit(str(e), seq)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _edit_done(self, res, seq):
+        if seq != self._assist_seq:
+            return                                         # cancelled
+        self._assist_pending = False
+        self.busy = False
+        self._edit_last = res
+        if (self.cfg.get("assist") or {}).get("edit_preview"):
+            if isinstance(self.pill, Pet):
+                self.pill.set_state("hi")
+                self.revert.start(1500)
+            self.bubble.show_edit_preview(res["text"], res["instr"], res["secs"], self._bubble_anchor())
+            self._arm_cancel(True)
+            return
+        self.bubble.dismiss()
+        self._apply_edit(res)
+
+    def _edit_replace(self, text):
+        if self._edit_last:
+            res = dict(self._edit_last, text=text)
+            self.bubble.dismiss()
+            self._apply_edit(res)
+
+    def _apply_edit(self, res):
+        QGuiApplication.clipboard().setText(res["text"])
+        if res.get("target"):
+            winutil.focus(res["target"])
+        winutil.paste()
+        sounds.play("done", self.cfg["sound_effects"])
+        self._show("done", "Changed  ·  Ctrl+Z to undo", f"“{res['instr']}”", 3500)
+        if (self.cfg.get("assist") or {}).get("save_history", True):
+            edit_mod.save_history(res["orig"], res["instr"], res["text"])
+        self._arm_cancel(False)
+
+    def _edit_failed(self, msg, seq):
+        if seq != self._assist_seq:
+            return
+        self._assist_pending = False
+        self.busy = False
+        self.bubble.dismiss()
+        sounds.play("error", self.cfg["sound_effects"])
+        self._show("error", "Couldn't change that", friendly(msg), 6000)
+        self._arm_cancel(False)
+
     # ---------- keyboard shortcuts ----------
     def sc_text(self, action):
         return hotkey.display(sc.get(self.cfg, action))
@@ -541,6 +658,8 @@ class Controller(QObject):
                 self._discard = True
                 self._arm_cancel(False)
                 self._show("warn", "Cancelled", "", 1500)
+        elif action == "edit":
+            self.edit_by_voice()
         elif action in ("summarize", "reply"):
             self.assist("summary" if action == "summarize" else "reply")
         elif action == "snip":
@@ -766,6 +885,8 @@ class Controller(QObject):
                     lambda: QTimer.singleShot(120, lambda: self.assist("summary"))).setEnabled(idle)
         m.addAction("Reply ideas" + hint("reply"),
                     lambda: QTimer.singleShot(120, lambda: self.assist("reply"))).setEnabled(idle)
+        m.addAction("Change selection by voice" + hint("edit"),
+                    lambda: QTimer.singleShot(120, self.edit_by_voice)).setEnabled(idle)
         m.addAction("Snip & read…" + hint("snip"),
                     lambda: QTimer.singleShot(120, lambda: self.start_snip(None))).setEnabled(idle)
         m.addMenu(self._click_menu(m))
@@ -906,12 +1027,18 @@ class Controller(QObject):
         audio = self.rec.stop()
         self.tray.setIcon(icons.app_icon())
         if stt.duration(audio) < 0.4:
+            if self._edit_ctx is not None:
+                self._edit_ctx = None
+                self.bubble.dismiss()
             if self._intent_ctx is not None:
                 self._intent_ctx = None
                 self.bubble.show_busy("")
             self._arm_cancel(False)
             sounds.play("cancel", self.cfg["sound_effects"])
             self._show("warn", "Too short", "Tap to start, tap again to finish — or hold while speaking", 2500)
+            return
+        if self._edit_ctx is not None:            # change-by-voice instruction — not a normal dictation
+            self._edit_from_voice(audio)
             return
         if self._intent_ctx is not None:          # "say your idea" for a reply — not a normal dictation
             self._reply_from_voice(audio)
@@ -927,6 +1054,9 @@ class Controller(QObject):
         if self.rec.recording:
             self.max_timer.stop()
             self.rec.stop()
+            if self._edit_ctx is not None:
+                self._edit_ctx = None
+                self.bubble.dismiss()
             if self._intent_ctx is not None:
                 self._intent_ctx = None
                 self.bubble.show_busy("")

@@ -329,6 +329,13 @@ class Pet(QWidget):
         cy = M + (OY + 6.5) * self.P
         return QRectF(M if self.side == "left" else M + self.SPW + GAP, cy - BH / 2, BW, BH)
 
+    def halo_rect(self):
+        """Global rect of the pet PLUS the space its effects use (thinking dots, ?, Zz, hearts above the head;
+        sparkles and sound waves at the sides). Speech bubbles stay outside this."""
+        s, P = self.sprite_rect(), self.P
+        top = s.y() + (OY - 5) * P
+        return QRectF(s.x(), top, s.width(), s.bottom() - top).translated(QPointF(self.pos())).toAlignedRect()
+
     def visual_rect(self):
         """Global rect of what's actually visible (pet + its bubble) — what other windows must not cover."""
         P = self.P
@@ -338,7 +345,7 @@ class Pet(QWidget):
         return r.translated(QPointF(self.pos())).toAlignedRect()
 
     def bubble_on(self):
-        if self.state == "hi" and not self.title:      # a silent cheer (e.g. next to a comic bubble)
+        if self.state in ("hi", "busy") and not self.title:   # silent cheer / thinking next to a comic bubble
             return self.hover is not None or self._menu_open
         return (self.state != "idle" or self.hover is not None or self._menu_open
                 or time.time() < self._linger)

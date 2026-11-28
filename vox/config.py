@@ -52,6 +52,7 @@ DEFAULTS = {
         "smart_copy_min": 280,          # characters
         "save_history": True,
         "pet_click": "dictate",         # what clicking the pet does: dictate | summary | reply
+        "edit_preview": False,          # change-by-voice: show the new text first instead of replacing directly
     },
     "widget_style": "pet",          # pet (pixel companion) | pill (classic bar)
     "pet_name": "Vox",

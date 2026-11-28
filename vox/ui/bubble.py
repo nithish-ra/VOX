@@ -59,6 +59,7 @@ class AssistBubble(QWidget):
     moreRequested = Signal()
     sayIdeaRequested = Signal()
     offerChosen = Signal(str)            # smart-copy offer: "summary" | "reply"
+    replaceRequested = Signal(str)       # change-by-voice preview: put this text in place of the selection
     closed = Signal()
 
     def __init__(self):
@@ -181,6 +182,32 @@ class AssistBubble(QWidget):
             self._foot(button("🎤 Say your idea", "primary", self.sayIdeaRequested.emit),
                        button("More", None, self.moreRequested.emit),
                        button("Summarize", "ghost", lambda: self.switchRequested.emit("summary")))
+        self._present(anchor)
+
+    def show_note(self, title, msg, anchor, extra=""):
+        """A simple message bubble (e.g. 'Say what to change…')."""
+        self._clear()
+        self.kind = "note"
+        self.title.setText(title)
+        self.meta.setText(extra)
+        self.body.addWidget(label(msg, "muted", wrap=True))
+        self._present(anchor)
+
+    def show_edit_preview(self, new_text, instruction, seconds, anchor):
+        """Change-by-voice with preview on: show the new text, Replace / Copy / Cancel."""
+        self._clear()
+        self.kind = "edit"
+        self.title.setText("Changed text")
+        self.meta.setText(f"“{instruction}” · {seconds:.1f}s")
+        txt = QLabel(new_text)
+        txt.setWordWrap(True)
+        txt.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        txt.setStyleSheet(f"color: {theme.TEXT}; font-size: 10pt; background: {theme.SURFACE2};"
+                          f"border-radius: 10px; padding: 10px;")
+        self.body.addWidget(txt)
+        self._foot(button("Replace", "primary", lambda: self.replaceRequested.emit(new_text)),
+                   button("Copy", None, lambda: self.copyRequested.emit(new_text)),
+                   button("Cancel", "ghost", self.dismiss))
         self._present(anchor)
 
     def show_listening(self):

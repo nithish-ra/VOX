@@ -525,6 +525,7 @@ class SettingsDialog(QDialog):
         self.a_min = Segmented([("150", "150"), ("280", "280"), ("600", "600"), ("1500", "1500")],
                                str(a["smart_copy_min"]))
         self.a_hist = Toggle(bool(a["save_history"]))
+        self.a_edit_prev = Toggle(bool(a.get("edit_preview", False)))
         v.addWidget(label("REPLY IDEAS", "section"))
         v.addWidget(group(
             self._stacked_row("Reply language", "Same as message: Tanglish → Tanglish, Tamil → Tamil, "
@@ -547,7 +548,10 @@ class SettingsDialog(QDialog):
                         self.a_smart),
             self._stacked_row("Smart copy: minimum length", "Characters copied before the offer appears.",
                               self.a_min),
-            setting_row("Save to history", "Keep summaries and replies in History.", self.a_hist)))
+            setting_row("Change by voice: preview first", f"{k('edit')}: show the new text with Replace / Copy "
+                        "instead of replacing your selection straight away (Ctrl+Z undoes either way).",
+                        self.a_edit_prev),
+            setting_row("Save to history", "Keep summaries, replies and changes in History.", self.a_hist)))
         v.addWidget(label("Privacy: VOX never watches your screen or messages. It reads only what you select, "
                           "snip or copy, at the moment you ask, and sends it to the AI service you chose "
                           "(screenshots go to Gemini). Your clipboard is restored after reading a selection.",
@@ -814,7 +818,8 @@ class SettingsDialog(QDialog):
                            reply_count=int(self.a_count.value() or 3), summary_length=self.a_slen.value(),
                            summary_language=self.a_slang.value(), fallback=self.a_fallback.value(),
                            pet_click=self.a_click.value(), smart_copy=self.a_smart.isChecked(),
-                           smart_copy_min=int(self.a_min.value() or 280), save_history=self.a_hist.isChecked())
+                           smart_copy_min=int(self.a_min.value() or 280), save_history=self.a_hist.isChecked(),
+                           edit_preview=self.a_edit_prev.isChecked())
         c.update(hotkey=combo, auto_paste=self.t_paste.isChecked(), sound_effects=self.t_sound.isChecked(),
                  show_preview=self.t_preview.isChecked(), widget_visibility=self.vis.value(), widget_style=self.s_look.value(),
                  mode=self.s_mode.value(), output_language=self.s_out.value(), input_language=self.s_in.value(),
