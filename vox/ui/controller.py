@@ -887,7 +887,7 @@ class Controller(QObject):
                     lambda: QTimer.singleShot(120, lambda: self.assist("reply"))).setEnabled(idle)
         m.addAction("Change selection by voice" + hint("edit"),
                     lambda: QTimer.singleShot(120, self.edit_by_voice)).setEnabled(idle)
-        m.addAction("Snip & read…" + hint("snip"),
+        m.addAction("Snip && read" + hint("snip"),            # && = a real "&" in menus
                     lambda: QTimer.singleShot(120, lambda: self.start_snip(None))).setEnabled(idle)
         m.addMenu(self._click_menu(m))
         m.addSeparator()
