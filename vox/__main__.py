@@ -3,6 +3,7 @@ python -m vox                 launch the floating widget
 python -m vox --check         verify API keys work
 python -m vox --text "..."    clean up typed text (test prompts without speaking)
 python -m vox --wav file.wav  run a recording through the full pipeline
+python -m vox --capabilities  rewrite CAPABILITIES.md (the list of everything VOX can do)
 """
 import argparse
 import ctypes
@@ -25,7 +26,15 @@ def main():
     ap.add_argument("--wav")
     ap.add_argument("--mode")
     ap.add_argument("--lang", help="output language: keep|english|tamil|tanglish")
+    ap.add_argument("--capabilities", action="store_true", help="rewrite CAPABILITIES.md from vox/capabilities.py")
     a = ap.parse_args()
+
+    if a.capabilities:
+        from .capabilities import to_markdown
+        from .config import ROOT
+        (ROOT / "CAPABILITIES.md").write_text(to_markdown(), encoding="utf-8")
+        print(f"Wrote {ROOT / 'CAPABILITIES.md'}")
+        return
 
     if a.check or a.text or a.wav:
         try:

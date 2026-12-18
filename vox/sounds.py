@@ -31,6 +31,7 @@ SOUNDS = {
     "done": _tone([(1319, 0.09)], vol=0.10),
     "cancel": _tone([(523, 0.1)], vol=0.12),
     "error": _tone([(330, 0.12), (247, 0.18)]),
+    "remind": _tone([(880, 0.12), (1109, 0.12), (1319, 0.22)], vol=0.09),   # soft rising chime
 }
 
 

@@ -56,6 +56,9 @@ DEFAULTS = {
         "pet_click": "dictate",         # what clicking the pet does: dictate | summary | reply
         "edit_preview": False,          # change-by-voice: show the new text first instead of replacing directly
     },
+    # Wellbeing reminders (water / break / eyes / stretch) — see vox/reminders.py for the defaults
+    "reminders": {},
+    "water_today": {},              # {"date": "YYYY-MM-DD", "count": n} glasses you ticked off today
     "widget_style": "pet",          # pet (pixel companion) | pill (classic bar)
     "pet_name": "Vox",
     "pet_color": "#7C5CFF",         # any hex colour

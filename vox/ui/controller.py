@@ -16,6 +16,7 @@ from .. import assist as assist_mod
 from .. import speech
 from .. import edit as edit_mod
 from .. import ask as ask_mod
+from .. import reminders as rem_mod
 from ..config import DEFAULTS as _CFG_DEFAULTS
 from .. import shortcuts as sc
 from ..config import Config
@@ -153,6 +154,13 @@ class Controller(QObject):
         self._last_fg = None             # last non-VOX window (so menu / tray actions know where you were)
         self.fg_watch = QTimer(self, interval=400, timeout=self._track_fg)
         self.fg_watch.start()
+        # wellbeing reminders (water / break / eyes / stretch) — gentle, never while you're busy
+        self.reminders = rem_mod.Clock(self.cfg, idle=lambda: winutil.idle_seconds())
+        self._reminder = None
+        self._countdown = None           # {"kind", "end", "emoji"} while a break / eye-rest timer runs
+        self.rem_timer = QTimer(self, interval=15_000, timeout=self._reminder_tick)
+        self.rem_timer.start()
+        self.cd_timer = QTimer(self, interval=500, timeout=self._countdown_tick)
 
         self._wire()
         self._tray()
@@ -200,6 +208,7 @@ class Controller(QObject):
         bb.replaceRequested.connect(self._edit_replace)
         bb.speakRequested.connect(lambda t: self.read_aloud(t))
         bb.followUpRequested.connect(self._ask_follow_up)
+        bb.reminderAction.connect(self._reminder_action)
         QGuiApplication.clipboard().dataChanged.connect(self._clip_changed)
 
     def _make_widget(self):
@@ -753,6 +762,170 @@ class Controller(QObject):
         self.bubble.show_error(friendly(msg), self._bubble_anchor())
         self._arm_cancel(True)
 
+    # ---------- wellbeing reminders ----------
+    def _reminder_blocked(self):
+        """Never interrupt: dictation, AI work, reading aloud, an open bubble / card / snip, Settings, a running
+        timer, or a full-screen app (videos, slideshows, games)."""
+        return bool(self.rec.recording or self.busy or self._assist_pending or self._script_pending
+                    or self.speaker.speaking() or self.snip is not None or self.bubble.isVisible()
+                    or self.card.isVisible() or self._keys_paused or self._countdown is not None
+                    or winutil.fullscreen_app())
+
+    def _reminder_tick(self):
+        r = self.reminders.tick(blocked=self._reminder_blocked())
+        if r:
+            self.show_reminder(r)
+
+    def _water_count(self):
+        w = self.cfg.get("water_today") or {}
+        return w.get("count", 0) if w.get("date") == time.strftime("%Y-%m-%d") else 0
+
+    def show_reminder(self, r):
+        s = rem_mod.settings(self.cfg)
+        self._reminder = r
+        if s["sound"]:
+            sounds.play("remind")
+        if self.user_hidden or not self.pill.isVisible():
+            # VOX is hidden: a quiet Windows notification instead of the pet's bubble
+            self.tray.showMessage(f"{r.emoji}  {r.title}", r.message, icons.app_icon(), 10000)
+            return
+        buttons = {
+            "water": [("Done 💧", "primary", "done"), (f"Snooze {rem_mod.SNOOZE_MIN} min", None, "snooze")],
+            "break": [("Start break", "primary", "start"), (f"Snooze {rem_mod.SNOOZE_MIN} min", None, "snooze"),
+                      ("Skip", "ghost", "skip")],
+            "eyes": [("Start 20 s", "primary", "start"), ("Skip", "ghost", "skip")],
+            "stretch": [("Start 1 min", "primary", "start"), ("Done", "ghost", "done")],
+        }[r.kind]
+        n = self._water_count()
+        meta = f"{n} glass{'es' if n != 1 else ''} of water today" if r.kind == "water" and n else ""
+        self.revert.stop()
+        if isinstance(self.pill, Pet):
+            self.pill.set_state("hi")                  # silent wave next to the bubble
+            self.revert.start(2500)
+            self.bubble.accent = QColor(self.pill.pal["body"]) if not self.pill.skin else QColor(theme.ACCENT)
+        self.bubble.show_reminder(r.emoji, r.title, r.message, buttons, self._bubble_anchor(), meta=meta)
+        self._arm_cancel(True)
+
+    def _reminder_action(self, action):
+        r = self._reminder
+        if action == "end":
+            self._countdown_finish(early=True)
+            return
+        if r is None:
+            self.bubble.dismiss()
+            return
+        if action == "done":
+            self.reminders.done(r)
+            self.bubble.dismiss()
+            if r.kind == "water" or "water" in r.combined:
+                n = self._water_count() + 1
+                self.cfg.set("water_today", {"date": time.strftime("%Y-%m-%d"), "count": n})
+                self._show("hi", "Nice! 💧", f"{n} glass{'es' if n != 1 else ''} today", 2200)
+            else:
+                self._show("hi", "Nice! ✨", "", 1800)
+        elif action == "snooze":
+            self.reminders.snooze(r)
+            self.bubble.dismiss()
+            self._show("done", f"Okay — again in {rem_mod.SNOOZE_MIN} minutes", "", 1800)
+        elif action == "skip":
+            self.bubble.dismiss()
+        elif action == "start":
+            self.start_countdown(r.kind)
+        self._reminder = None if action != "start" else r
+
+    def take_break(self, kind="break"):
+        """Menu → Reminders → Take a break now."""
+        if self._countdown is not None or self.rec.recording or self.busy:
+            return
+        self._reminder = rem_mod.Reminder(kind, rem_mod.settings(self.cfg))
+        self.start_countdown(kind)
+
+    def start_countdown(self, kind):
+        s = rem_mod.settings(self.cfg)
+        secs = s["break_length"] * 60 if kind == "break" else rem_mod.ACTIVITY_SECONDS.get(kind, 60)
+        emoji = rem_mod.KINDS[kind][0]
+        title, msg = {
+            "break": ("Break time", "Stand up, stretch, look outside. I'll tell you when it's over."),
+            "eyes": ("Look far away", "Something 20 feet (6 m) away. Blink a few times."),
+            "stretch": ("Stretch", "Neck, shoulders, arms over your head — slowly."),
+        }.get(kind, (rem_mod.KINDS[kind][1], ""))
+        self._countdown = {"kind": kind, "end": time.monotonic() + secs, "emoji": emoji}
+        if isinstance(self.pill, Pet):
+            self.pill.set_state("hi")
+            self.revert.start(2000)
+        self.bubble.show_countdown(emoji, title, msg, self._bubble_anchor())
+        self.bubble.set_countdown(secs)
+        self.cd_timer.start()
+        self._arm_cancel(True)
+
+    def _countdown_tick(self):
+        cd = self._countdown
+        if cd is None:
+            self.cd_timer.stop()
+            return
+        if not self.bubble.isVisible() or self.bubble.kind != "countdown":
+            self._countdown_finish(early=True, silent=True)   # closed (✕ / Esc) or another feature took over
+            return
+        left = cd["end"] - time.monotonic()
+        self.bubble.set_countdown(left)
+        if left <= 0:
+            self._countdown_finish()
+
+    def _countdown_finish(self, early=False, silent=False):
+        self.cd_timer.stop()
+        cd, self._countdown = self._countdown, None
+        self._reminder = None
+        if cd is None:
+            return
+        if cd["kind"] == "break":
+            self.reminders.break_taken()
+        else:
+            self.reminders.reschedule(cd["kind"])
+        if silent:
+            return
+        if early:
+            self.bubble.dismiss()
+            self._show("hi", "Okay! Back to it 💪", "", 1600)
+            return
+        if rem_mod.settings(self.cfg)["sound"]:
+            sounds.play("remind")
+        if cd["kind"] == "break":
+            self.bubble.show_reminder("🎉", "Welcome back!", "Break done — you're refreshed. Let's go!",
+                                      [("Let's go", "primary", "skip")], self._bubble_anchor(), auto_close_ms=8000)
+        else:
+            self.bubble.dismiss()
+            self._show("hi", "Eyes rested ✨" if cd["kind"] == "eyes" else "Nice stretch ✨", "", 2000)
+
+    def _reminders_menu(self, parent):
+        rm = make_menu(parent, "Reminders")
+        s = rem_mod.settings(self.cfg)
+        for kind in ("water", "break", "eyes", "stretch"):
+            emoji, title = rem_mod.KINDS[kind][0], rem_mod.title(kind, s)
+            act = keep_open(rm.addAction(f"{emoji}  {title}  (every {s[kind]['every']} min)"))
+            act.setCheckable(True)
+            act.setChecked(bool(s[kind]["on"]))
+            act.toggled.connect(lambda on, k=kind: self._set_reminder(k, on))
+        rm.addSeparator()
+        rm.addAction("☕  Take a break now", self.take_break).setEnabled(self._countdown is None)
+        if self.reminders.paused():
+            rm.addAction("Resume reminders", self.reminders.resume)
+        else:
+            rm.addAction("Pause for 1 hour", lambda: self._pause_reminders(3600, "for an hour"))
+            midnight = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")) + 86400
+            rm.addAction("Pause for today", lambda: self._pause_reminders(midnight - time.time(), "for today"))
+        rm.addAction("Reminder settings…", lambda: self.open_settings("Reminders"))
+        return rm
+
+    def _set_reminder(self, kind, on):
+        r = dict(self.cfg.get("reminders") or {})
+        r[kind] = dict(rem_mod.settings(self.cfg)[kind], on=bool(on))
+        self.cfg.set("reminders", r)
+        self.reminders.reschedule(kind)
+
+    def _pause_reminders(self, seconds, how):
+        self.reminders.pause(seconds)
+        self._show("done", f"Reminders paused {how}", "", 1800)
+
     # ---------- read aloud (Ctrl+Alt+T) ----------
     def read_aloud(self, text=None):
         """Read the selection (or the open bubble / given text) aloud. Pressing again stops."""
@@ -1168,6 +1341,7 @@ class Controller(QObject):
         m.addAction("Vocabulary…", lambda: self.open_settings("Vocabulary"))
         m.addAction("Settings…" + hint("settings"), self.open_settings)
         m.addAction("Keyboard shortcuts…", lambda: self.open_settings("General"))
+        m.addAction("What can VOX do?…", lambda: self.open_settings("What VOX can do"))
         m.addSeparator()
         m.addAction(("Show VOX" if self.user_hidden else "Hide VOX") + hint("toggle_widget"), self.toggle_hidden)
         only = m.addAction("Show widget only while dictating")
@@ -1176,6 +1350,7 @@ class Controller(QObject):
         only.toggled.connect(lambda on: (self.cfg.set("widget_visibility", "recording" if on else "always"),
                                          self._apply_visibility()))
         m.addMenu(self._pet_menu(m))
+        m.addMenu(self._reminders_menu(m))
         m.addAction("Quit VOX" + hint("quit"), self.quit)
         return m
 
@@ -1510,6 +1685,7 @@ class Controller(QObject):
         self.set_hyper(self.cfg.get("pet_hyper"))
         self.refresh()
         self._apply_visibility()
+        self.reminders.settings_changed()
         self._show("done", "Settings saved", "", 1800)
 
     def open_history(self):
@@ -1523,6 +1699,8 @@ class Controller(QObject):
         self.history_dlg.activateWindow()
 
     def quit(self):
+        self.rem_timer.stop()
+        self.cd_timer.stop()
         self.shortcuts.clear_all()
         self.speaker.stop()
         self.bubble.hide()

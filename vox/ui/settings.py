@@ -1,4 +1,6 @@
-"""Settings window: General · Pet · Writing · Vocabulary · Engines & keys · About."""
+"""Settings window: General · Pet · Writing · Assist · Reminders · Vocabulary · Engines & keys ·
+What VOX can do · About."""
+import html
 import os
 import random
 import threading
@@ -9,7 +11,8 @@ from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFrame, QHBoxLa
                                QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import assist, hotkey, llm, pipeline, speech, winutil
+from .. import assist, capabilities, hotkey, llm, pipeline, speech, winutil
+from .. import reminders as rem
 from ..config import DEFAULTS
 from .. import shortcuts as sc
 from ..config import ROOT
@@ -18,7 +21,8 @@ from . import skins
 from .pet import ACCESSORIES, COLORS, DEFAULT_EFFECTS, EFFECTS, SHAPES, SIZES, SPEEDS, PetPreview
 from .widgets import ChipGroup, Segmented, Toggle, button, group, label, setting_row
 
-PAGES = ["General", "Pet", "Writing", "Assist", "Vocabulary", "Engines & keys", "About"]
+PAGES = ["General", "Pet", "Writing", "Assist", "Reminders", "Vocabulary", "Engines & keys", "What VOX can do",
+         "About"]
 SHUFFLE = [("off", "Off"), ("hourly", "Every hour"), ("daily", "Every day")]
 
 
@@ -257,8 +261,8 @@ class SettingsDialog(QDialog):
         right = QVBoxLayout()
         right.setSpacing(0)
         self.stack = QStackedWidget()
-        for build in (self._general, self._pet, self._writing, self._assist_page, self._vocab, self._engines,
-                      self._about):
+        for build in (self._general, self._pet, self._writing, self._assist_page, self._reminders_page, self._vocab,
+                      self._engines, self._capabilities_page, self._about):
             self.stack.addWidget(build())
         right.addWidget(self.stack, 1)
 
@@ -822,6 +826,105 @@ class SettingsDialog(QDialog):
         self.test_out.setText(html)
         self.test_btn.setEnabled(True)
 
+    def _reminders_page(self):
+        page, v = _page("Reminders", "Gentle nudges from your pet to drink water and take breaks. They never "
+                        "interrupt dictation, an open bubble, or full-screen videos — and time away from the PC "
+                        "counts as a break.")
+        s = rem.settings(self.cfg)
+        self.r_enabled = Toggle(bool(s["enabled"]))
+        self.r_sound = Toggle(bool(s["sound"]))
+        self.r_len = Segmented([("5", "5 min"), ("10", "10 min"), ("15", "15 min")], str(s["break_length"]))
+        if self.r_len.value() is None:
+            self.r_len.setValue("5")
+        v.addWidget(group(
+            setting_row("Reminders", "Turn all reminders on or off. Pause them any time from the pet's menu → "
+                        "Reminders.", self.r_enabled),
+            setting_row("Chime", "A soft sound with each reminder.", self.r_sound)))
+        self.r_rows = {}
+        rows = []
+        for kind, (emoji, _t, _on, _every, choices, msgs) in rem.KINDS.items():
+            on = Toggle(bool(s[kind]["on"]))
+            every = Segmented([(str(m), f"{m} min" if m < 60 else f"{m // 60} h" + (f" {m % 60}" if m % 60 else ""))
+                               for m in choices], str(s[kind]["every"]))
+            if every.value() is None:
+                every.setValue(str(rem.KINDS[kind][3]))
+            self.r_rows[kind] = (on, every)
+            rows.append(setting_row(f"{emoji}  {rem.title(kind, s)}", msgs[0], on))
+            rows.append(setting_row("Every", "", every))
+        v.addWidget(label("REMINDERS", "section"))
+        v.addWidget(group(*rows))
+        v.addWidget(label("BREAKS", "section"))
+        v.addWidget(group(setting_row("Break length", "How long the break countdown runs.", self.r_len)))
+        v.addStretch(1)
+        return page
+
+    def _reminder_values(self):
+        out = {"enabled": self.r_enabled.isChecked(), "sound": self.r_sound.isChecked(),
+               "break_length": int(self.r_len.value() or 5)}
+        for kind, (on, every) in self.r_rows.items():
+            out[kind] = {"on": on.isChecked(), "every": int(every.value() or rem.KINDS[kind][3])}
+        return out
+
+    def _capabilities_page(self):
+        page, v = _page("What VOX can do", "Everything VOX can do, in one place — with your current shortcuts.")
+        self.cap_search = QLineEdit()
+        self.cap_search.setPlaceholderText("Search… e.g. water, Tamil, paste, summary")
+        self.cap_search.setClearButtonEnabled(True)
+        v.addWidget(self.cap_search)
+        self.cap_sections = []                            # (section label, group frame, [(row, divider, text)])
+        for emoji, title, items in capabilities.SECTIONS:
+            head = label(f"{emoji}  {title.upper()}", "section")
+            frame = QFrame(objectName="group")
+            fv = QVBoxLayout(frame)
+            fv.setContentsMargins(0, 0, 0, 0)
+            fv.setSpacing(0)
+            rows = []
+            for i, (name, action, how, what) in enumerate(items):
+                div = None
+                if i:
+                    div = QFrame(objectName="divider")
+                    fv.addWidget(div)
+                keys = capabilities.shortcut_text(self.cfg, action)
+                chip = label(keys or "", "hint")
+                if keys:
+                    chip.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 600; background: {theme.SURFACE2};"
+                                       "border-radius: 8px; padding: 4px 10px;")
+                desc = html.escape(what) + (f"<br><span style='color:{theme.FAINT}'>▸ {html.escape(how)}</span>"
+                                            if how else "")
+                row = setting_row(name, desc, chip)
+                for lb in row.findChildren(QLabel):
+                    if lb.text() == desc:
+                        lb.setTextFormat(Qt.RichText)
+                fv.addWidget(row)
+                rows.append((row, div, " ".join((title, name, keys, how, what)).lower()))
+            v.addWidget(head)
+            v.addWidget(frame)
+            self.cap_sections.append((head, frame, rows))
+        self.cap_empty = label("Nothing matches — try another word.", "muted")
+        self.cap_empty.hide()
+        v.addWidget(self.cap_empty)
+        v.addWidget(label("The same list is in CAPABILITIES.md in the VOX folder.", "hint", wrap=True))
+        v.addStretch(1)
+        self.cap_search.textChanged.connect(self._filter_capabilities)
+        return page
+
+    def _filter_capabilities(self, text):
+        words = text.lower().split()
+        any_shown = False
+        for head, frame, rows in self.cap_sections:
+            first = True
+            for row, div, hay in rows:
+                ok = all(w in hay for w in words)
+                row.setVisible(ok)
+                if div is not None:
+                    div.setVisible(ok and not first)
+                if ok:
+                    first = False
+            head.setVisible(not first)
+            frame.setVisible(not first)
+            any_shown = any_shown or not first
+        self.cap_empty.setVisible(not any_shown)
+
     def _about(self):
         page, v = _page("About", None)
         hist = pipeline.load_history()
@@ -872,6 +975,7 @@ class SettingsDialog(QDialog):
                            smart_copy_min=int(self.a_min.value() or 280), save_history=self.a_hist.isChecked(),
                            edit_preview=self.a_edit_prev.isChecked())
         c["speech"] = self._speech_values()
+        c["reminders"] = self._reminder_values()
         c.update(hotkey=combo, auto_paste=self.t_paste.isChecked(), sound_effects=self.t_sound.isChecked(),
                  show_preview=self.t_preview.isChecked(), widget_visibility=self.vis.value(), widget_style=self.s_look.value(),
                  mode=self.s_mode.value(), output_language=self.s_out.value(), input_language=self.s_in.value(),

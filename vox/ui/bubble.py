@@ -2,6 +2,8 @@
 
 It never takes keyboard focus, so a clicked reply is pasted back into the app you were using.
 """
+import math
+
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -62,6 +64,7 @@ class AssistBubble(QWidget):
     replaceRequested = Signal(str)       # change-by-voice preview: put this text in place of the selection
     speakRequested = Signal(str)         # 🔊 read this bubble aloud
     followUpRequested = Signal()         # ask mode: ask another question about the same thing
+    reminderAction = Signal(str)         # wellbeing reminder button: "done" | "start" | "snooze" | "skip" | "end"
     closed = Signal()
 
     def __init__(self):
@@ -130,6 +133,7 @@ class AssistBubble(QWidget):
                     w.deleteLater()
         self.status.setText("")
         self.tones.hide()
+        self.meta.show()                 # (a reminder hides an empty meta line)
         self.read_text = ""
 
     def _speak_btn(self):
@@ -245,6 +249,38 @@ class AssistBubble(QWidget):
         self._foot(button("🎤 Ask follow-up", "primary", self.followUpRequested.emit), paste,
                    button("Copy", "ghost", lambda: self.copyRequested.emit(answer)), self._speak_btn())
         self._present(anchor)
+
+    def show_reminder(self, emoji, title, msg, buttons, anchor, meta="", auto_close_ms=45000):
+        """Wellbeing reminder. buttons: [(label, kind, action)] -> reminderAction(action)."""
+        self._clear()
+        self.kind = "reminder"
+        self.title.setText(f"{emoji}  {title}")
+        self.meta.setText(meta)
+        self.meta.setVisible(bool(meta))
+        self.body.addWidget(label(msg, "muted", wrap=True))
+        self._foot(*[button(text, kind, lambda _=False, a=action: self.reminderAction.emit(a))
+                     for text, kind, action in buttons])
+        self._present(anchor)
+        self.auto_close.start(auto_close_ms)            # ignored -> it just goes away (and is rescheduled)
+
+    def show_countdown(self, emoji, title, msg, anchor):
+        """A break / eye-rest timer. Update it with set_countdown()."""
+        self._clear()
+        self.kind = "countdown"
+        self.auto_close.stop()
+        self.title.setText(f"{emoji}  {title}")
+        self.meta.setText(msg)
+        self._clock = QLabel("")
+        self._clock.setAlignment(Qt.AlignCenter)
+        self._clock.setStyleSheet(f"color: {theme.ACCENT}; font-size: 26pt; font-weight: 700;")
+        self.body.addWidget(self._clock)
+        self._foot(button("End early", "ghost", lambda: self.reminderAction.emit("end")))
+        self._present(anchor)
+
+    def set_countdown(self, seconds):
+        if self.kind == "countdown":
+            m, s = divmod(max(0, math.ceil(seconds)), 60)     # round up: shows 5:00 at the start, 0:00 only at the end
+            self._clock.setText(f"{m}:{s:02d}")
 
     def show_listening(self, msg="say what you want to reply"):
         """While you dictate your reply idea (or a follow-up question)."""

@@ -2,6 +2,8 @@
 
 Speak in English, Tamil or Tanglish → VOX transcribes, cleans up, formats, and pastes into whatever app you're in.
 
+**Everything VOX can do:** see [CAPABILITIES.md](CAPABILITIES.md) — also in the app under *Settings → What VOX can do* (or menu → *What can VOX do?*).
+
 **Pipeline:** mic → speech-to-text (*Auto*: Gemini for Tamil / Tanglish, Groq Whisper large-v3 for English) → cleanup & formatting (*Auto*: Gemini for Tamil / Tanglish, Groq gpt-oss-120b for English) → clipboard + auto-paste.
 If one provider fails or hits its free limit, VOX retries with the other.
 
@@ -62,6 +64,7 @@ If one provider fails or hits its free limit, VOX retries with the other.
   - **Snip & read** (Ctrl+Alt+A): drag a box around anything on screen (chats, images, error messages) — read by Gemini.
   - **Smart copy** (off by default): after you copy a long text, the pet offers to summarize it or suggest replies.
   - Privacy: VOX never watches your screen or messages — it reads only what you select, snip or copy, when you ask. Your clipboard is restored after reading a selection. Terminals are never sent Ctrl+C (it could stop a running program); VOX reads the window image instead.
+- **Wellbeing reminders** (Settings → *Reminders*, or menu → *Reminders*): the pet reminds you to **drink water** (every hour; *Done 💧* counts your glasses today) and to **take a 5-minute break** (every 50 min; *Start break* runs a countdown and welcomes you back). Optional: **rest your eyes** (20-20-20) and **stretch & posture**. Snooze 10 min, pause for an hour / today, or *Take a break now*. Reminders never interrupt dictation, an open bubble or full-screen videos, and time away from the PC (5+ min) counts as a break. When VOX is hidden they arrive as a quiet Windows notification.
 - After a dictation, **click the pill** to open the result card: edit, **rewrite as** another style/language, **Insert** back into your app (Ctrl+Enter).
 - **History** (menu → History…) — search and copy everything you've dictated.
 
